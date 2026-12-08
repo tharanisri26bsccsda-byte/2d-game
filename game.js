@@ -250,10 +250,33 @@
     hoveredButtonId: null
   };
 
+  function loadAudioVolume() {
+    try {
+      const saved = localStorage.getItem('crucible_autoclave_volume');
+      const v = saved !== null ? parseFloat(saved) : 0.75;
+      return Number.isFinite(v) ? clamp(v, 0, 1) : 0.75;
+    } catch {
+      return 0.75;
+    }
+  }
+
+  function loadAudioMuted() {
+    try {
+      return localStorage.getItem('crucible_autoclave_muted') === '1';
+    } catch {
+      return false;
+    }
+  }
+
   const audio = {
     ctx: null,
-    muted: false,
-    initialized: false
+    masterGain: null,
+    noiseBuffer: null,
+    muted: loadAudioMuted(),
+    volume: loadAudioVolume(),
+    initialized: false,
+    conveyorSfxTimer: 0,
+    alarmSfxTimer: 0
   };
 
   let state = createInitialState();
@@ -423,29 +446,96 @@
     }
   }
 
+  function updateAudioMasterGain() {
+    if (audio.masterGain && audio.ctx) {
+      audio.masterGain.gain.setTargetAtTime(audio.muted ? 0 : audio.volume, audio.ctx.currentTime, 0.015);
+    }
+  }
+
+  function setAudioVolume(nextVol) {
+    audio.volume = clamp(Math.round(nextVol * 20) / 20, 0, 1);
+    if (audio.volume > 0 && audio.muted) {
+      audio.muted = false;
+    }
+    try {
+      localStorage.setItem('crucible_autoclave_volume', String(audio.volume));
+      localStorage.setItem('crucible_autoclave_muted', audio.muted ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
+    }
+    updateAudioMasterGain();
+  }
+
+  function toggleAudioMute() {
+    audio.muted = !audio.muted;
+    try {
+      localStorage.setItem('crucible_autoclave_muted', audio.muted ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
+    }
+    updateAudioMasterGain();
+  }
+
   function initAudio() {
     if (audio.initialized) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     try {
       audio.ctx = new AudioCtx();
+      audio.masterGain = audio.ctx.createGain();
+      audio.masterGain.gain.value = audio.muted ? 0 : audio.volume;
+      audio.masterGain.connect(audio.ctx.destination);
+
+      // Pre-bake white noise buffer for realistic steam hiss & mechanical air release
+      const len = Math.floor(audio.ctx.sampleRate * 0.5);
+      const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      audio.noiseBuffer = buf;
       audio.initialized = true;
     } catch {
       audio.initialized = false;
     }
   }
 
+  function playSteamNoise(duration, centerFreq, peakGain) {
+    if (!audio.ctx || !audio.noiseBuffer || !audio.masterGain) return;
+    const now = audio.ctx.currentTime;
+    const src = audio.ctx.createBufferSource();
+    src.buffer = audio.noiseBuffer;
+
+    const filter = audio.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(centerFreq || 1450, now);
+    filter.frequency.exponentialRampToValueAtTime(520, now + duration);
+    filter.Q.value = 1.4;
+
+    const ng = audio.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(peakGain || 0.14, now + 0.03);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter);
+    filter.connect(ng);
+    ng.connect(audio.masterGain);
+    src.start(now);
+    src.stop(now + duration + 0.02);
+  }
+
   function playSfx(type) {
-    if (audio.muted || !audio.ctx) return;
+    if (audio.muted || audio.volume <= 0 || !audio.ctx) return;
     if (audio.ctx.state === 'suspended') {
       audio.ctx.resume().catch(() => {});
     }
 
+    const out = audio.masterGain || audio.ctx.destination;
     const now = audio.ctx.currentTime;
     const osc = audio.ctx.createOscillator();
     const gain = audio.ctx.createGain();
     osc.connect(gain);
-    gain.connect(audio.ctx.destination);
+    gain.connect(out);
 
     switch (type) {
       case 'shoot': {
@@ -510,13 +600,15 @@
       }
       case 'clear': {
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(330, now);
-        osc.frequency.setValueAtTime(440, now + 0.1);
-        osc.frequency.setValueAtTime(660, now + 0.2);
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+        osc.frequency.setValueAtTime(392, now);
+        osc.frequency.setValueAtTime(523.25, now + 0.09);
+        osc.frequency.setValueAtTime(659.25, now + 0.18);
+        osc.frequency.setValueAtTime(783.99, now + 0.28);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.54);
         osc.start(now);
-        osc.stop(now + 0.46);
+        osc.stop(now + 0.55);
+        playSteamNoise(0.28, 1200, 0.08);
         break;
       }
       case 'ui': {
@@ -529,25 +621,49 @@
         osc.stop(now + 0.065);
         break;
       }
+      case 'steam':
       case 'vent': {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(360, now);
-        osc.frequency.exponentialRampToValueAtTime(760, now + 0.16);
-        gain.gain.setValueAtTime(0.11, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.24);
+        gain.gain.setValueAtTime(0.1, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
         osc.start(now);
-        osc.stop(now + 0.23);
+        osc.stop(now + 0.27);
+        playSteamNoise(0.36, 1700, 0.16);
         break;
       }
       case 'valve': {
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(280, now);
-        osc.frequency.setValueAtTime(460, now + 0.06);
-        osc.frequency.exponentialRampToValueAtTime(880, now + 0.18);
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.setValueAtTime(360, now + 0.05);
+        osc.frequency.exponentialRampToValueAtTime(780, now + 0.17);
         gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
         osc.start(now);
-        osc.stop(now + 0.25);
+        osc.stop(now + 0.23);
+        playSteamNoise(0.22, 1950, 0.12);
+        break;
+      }
+      case 'conveyor': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(92, now);
+        osc.frequency.exponentialRampToValueAtTime(62, now + 0.06);
+        gain.gain.setValueAtTime(0.032, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+        osc.start(now);
+        osc.stop(now + 0.07);
+        break;
+      }
+      case 'alarm': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(640, now);
+        osc.frequency.setValueAtTime(480, now + 0.11);
+        osc.frequency.setValueAtTime(640, now + 0.22);
+        gain.gain.setValueAtTime(0.09, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+        osc.start(now);
+        osc.stop(now + 0.35);
         break;
       }
       case 'sterilized': {
@@ -555,10 +671,11 @@
         osc.frequency.setValueAtTime(523.25, now);
         osc.frequency.setValueAtTime(659.25, now + 0.08);
         osc.frequency.setValueAtTime(783.99, now + 0.16);
-        gain.gain.setValueAtTime(0.13, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
         osc.start(now);
-        osc.stop(now + 0.37);
+        osc.stop(now + 0.39);
+        playSteamNoise(0.24, 1500, 0.09);
         break;
       }
       case 'fail': {
@@ -660,7 +777,19 @@
     input.keys.add(code);
 
     if (code === 'KeyM') {
-      audio.muted = !audio.muted;
+      toggleAudioMute();
+      return;
+    }
+
+    if (code === 'Minus' || code === 'BracketLeft') {
+      setAudioVolume(audio.volume - 0.1);
+      playSfx('ui');
+      return;
+    }
+
+    if (code === 'Equal' || code === 'BracketRight') {
+      setAudioVolume(audio.volume + 0.1);
+      playSfx('ui');
       return;
     }
 
@@ -775,7 +904,7 @@
     for (let i = state.uiButtons.length - 1; i >= 0; i--) {
       const btn = state.uiButtons[i];
       if (x >= btn.x && x <= btn.x + btn.w && y >= btn.y && y <= btn.y + btn.h) {
-        btn.onClick();
+        btn.onClick(x, y);
         return true;
       }
     }
@@ -1498,6 +1627,19 @@
 
     updateTraySystemGlobal(dt, level);
 
+    // Warning Alarm SFX when any active chamber hits critical pressure danger
+    if (audio.alarmSfxTimer > 0) {
+      audio.alarmSfxTimer = Math.max(0, audio.alarmSfxTimer - dt);
+    }
+    const band = getPressureBand(level);
+    const anyAlarm = acList.some(
+      (a) => !a.trayCompleted && (a.pressure >= band.high || a.pressure < Math.min(20, band.low))
+    );
+    if (anyAlarm && audio.alarmSfxTimer <= 0) {
+      audio.alarmSfxTimer = 2.0;
+      playSfx('alarm');
+    }
+
     if (input.interactBuffered) {
       input.interactBuffered = false;
       const p = state.player;
@@ -2078,6 +2220,16 @@
   function updateConveyorSystem(dt, level) {
     if (state.conveyorReversalBannerTimer > 0) {
       state.conveyorReversalBannerTimer = Math.max(0, state.conveyorReversalBannerTimer - dt);
+    }
+
+    // Subtle rhythmic industrial belt roller pulse while conveyors operate
+    if (state.conveyors.length > 0 && state.gameState === GAME_STATES.PLAYING) {
+      audio.conveyorSfxTimer -= dt;
+      if (audio.conveyorSfxTimer <= 0) {
+        const avgSpeed = state.conveyors.reduce((acc, c) => acc + c.speed, 0) / state.conveyors.length;
+        audio.conveyorSfxTimer = clamp(42 / Math.max(20, avgSpeed), 0.45, 0.85);
+        playSfx('conveyor');
+      }
     }
 
     for (const cv of state.conveyors) {
@@ -5481,62 +5633,90 @@
   // 12. HUD & OVERLAY UI RENDERING
   // ============================================================================
 
+  function drawHudModuleFrame(ctx, x, y, w, h, accent) {
+    ctx.fillStyle = '#151b23';
+    ctx.strokeStyle = accent || '#334155';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle top metallic edge highlight
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.fillRect(x + 4, y + 1, w - 8, 1.5);
+  }
+
   function renderHUD(ctx, level) {
-    // Top Steel Control Strip
-    ctx.fillStyle = '#11151a';
-    ctx.fillRect(0, 0, LOGICAL_WIDTH, 68);
+    // Top Steel Control Console Strip (70px height)
+    const hudGrad = ctx.createLinearGradient(0, 0, 0, 70);
+    hudGrad.addColorStop(0, '#0f141a');
+    hudGrad.addColorStop(1, '#141a22');
+    ctx.fillStyle = hudGrad;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, 70);
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, 68);
-    ctx.lineTo(LOGICAL_WIDTH, 68);
+    ctx.moveTo(0, 70);
+    ctx.lineTo(LOGICAL_WIDTH, 70);
     ctx.stroke();
 
     const p = state.player;
+    const band = getPressureBand(level);
 
-    // Hull Integrity Bar (Left)
-    drawGauge(ctx, 24, 14, 240, 20, p.hp / p.maxHp, p.hp > 30 ? '#22d3ee' : '#ff3b2f', `HULL INTEGRITY  ${Math.ceil(p.hp)}%`);
-
-    // Nozzle Heat Gauge (Below Hull)
+    // MODULE 1: Operator Health & Thermal Load (x: 16..238)
+    drawHudModuleFrame(ctx, 16, 5, 222, 60, p.hp <= 30 ? '#ef4444' : '#334155');
+    drawGauge(ctx, 24, 12, 206, 21, p.hp / p.maxHp, p.hp > 30 ? '#22d3ee' : '#ff3b2f', `PLAYER HEALTH  ${Math.ceil(p.hp)}%`);
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
-    drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
+    drawGauge(ctx, 24, 39, 206, 18, p.heat / p.maxHeat, heatColor, p.overheated ? 'SUIT OVERHEATED!' : `HEAT LOAD  ${Math.round(p.heat)}%`);
 
-    // 3-Zone Pressure Meter(s) (LOW / SAFE / DANGER) + Sealed Tray Sterilization Progress Meter
+    // MODULE 2: Pressure Level, Safe Band Range & Tray Sterilization Progress (x: 246..500)
     const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
     const ts = state.traySystem;
     const targetTrays = level.targetTrays || 3;
     const completed = ts ? ts.completedCount : 0;
+    const anyDanger = acList.some((a) => !a.trayCompleted && getPressureZone(a.pressure, level) === 'DANGER');
+    drawHudModuleFrame(ctx, 246, 5, 254, 60, anyDanger ? '#ef4444' : '#334155');
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 9.5px Consolas, monospace';
+    ctx.fillText('PRESSURE', 254, 15);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(`SAFE BAND: ${band.low}-${band.high}%`, 492, 15);
+
+    const avgProg = acList.reduce((acc, item) => acc + (item.trayCompleted ? 1 : item.trayProgress), 0) / Math.max(1, acList.length);
+    const pctText = `${Math.round(avgProg * 100)}%`;
 
     if (acList.length >= 3) {
-      drawThreeZonePressureMeter(ctx, 274, 6, 192, 13, acList[0].displayPressure, acList[0].pressure, 'A');
-      drawThreeZonePressureMeter(ctx, 274, 21, 192, 13, acList[1].displayPressure, acList[1].pressure, 'B');
-      drawThreeZonePressureMeter(ctx, 274, 36, 192, 13, acList[2].displayPressure, acList[2].pressure, 'C');
+      drawThreeZonePressureMeter(ctx, 254, 19, 238, 10, acList[0].displayPressure, acList[0].pressure, 'A');
+      drawThreeZonePressureMeter(ctx, 254, 30, 238, 10, acList[1].displayPressure, acList[1].pressure, 'B');
+      drawThreeZonePressureMeter(ctx, 254, 41, 238, 10, acList[2].displayPressure, acList[2].pressure, 'C');
 
-      const avgProg = acList.reduce((acc, item) => acc + (item.trayCompleted ? 1 : item.trayProgress), 0) / acList.length;
       const anyUnstable = acList.some((a) => a.activeTray && a.activeTray.status === 'UNSTABLE');
       const trayColor = anyUnstable ? '#ef4444' : completed >= targetTrays ? '#34d399' : '#10b981';
       const trayText = anyUnstable
-        ? `TRAYS ${completed}/${targetTrays} UNSTABLE!`
+        ? `UNSTABLE! (${pctText})`
         : completed >= targetTrays
-        ? `ALL ${targetTrays}/3 COMPLETE!`
-        : `MASTER TRAYS ${completed}/${targetTrays}`;
-      drawGauge(ctx, 274, 51, 192, 13, avgProg, trayColor, trayText);
+        ? `STERILIZED ${completed}/${targetTrays} (100%)`
+        : `STERILIZATION ${pctText}`;
+      drawGauge(ctx, 254, 52, 238, 11, avgProg, trayColor, trayText);
     } else if (acList.length === 2) {
-      drawThreeZonePressureMeter(ctx, 274, 9, 192, 16, acList[0].displayPressure, acList[0].pressure, 'AC-W');
-      drawThreeZonePressureMeter(ctx, 274, 27, 192, 16, acList[1].displayPressure, acList[1].pressure, 'AC-E');
+      drawThreeZonePressureMeter(ctx, 254, 19, 238, 13, acList[0].displayPressure, acList[0].pressure, 'W');
+      drawThreeZonePressureMeter(ctx, 254, 33, 238, 13, acList[1].displayPressure, acList[1].pressure, 'E');
 
-      const avgProg = acList.reduce((acc, item) => acc + (item.trayCompleted ? 1 : item.trayProgress), 0) / acList.length;
       const anyUnstable = acList.some((a) => a.activeTray && a.activeTray.status === 'UNSTABLE');
       const trayColor = anyUnstable ? '#ef4444' : completed >= targetTrays ? '#34d399' : '#10b981';
       const trayText = anyUnstable
-        ? `TRAYS ${completed}/${targetTrays} UNSTABLE!`
+        ? `UNSTABLE! (${pctText})`
         : completed >= targetTrays
-        ? `TRAYS ${completed}/${targetTrays} COMPLETE!`
-        : `DUAL TRAYS ${completed}/${targetTrays}`;
-      drawGauge(ctx, 274, 46, 192, 15, avgProg, trayColor, trayText);
+        ? `STERILIZED ${completed}/${targetTrays} (100%)`
+        : `STERILIZATION ${pctText}`;
+      drawGauge(ctx, 254, 48, 238, 14, avgProg, trayColor, trayText);
     } else if (acList[0]) {
       const ac = acList[0];
-      drawThreeZonePressureMeter(ctx, 274, 11, 192, 23, ac.displayPressure, ac.pressure);
+      drawThreeZonePressureMeter(ctx, 254, 20, 238, 21, ac.displayPressure, ac.pressure);
 
       const tray = ts ? ts.activeTray : null;
       const status = tray ? tray.status : 'COMPLETE';
@@ -5550,87 +5730,164 @@
           : '#34d399';
       const trayText =
         status === 'UNSTABLE'
-          ? `TRAY ${completed}/${targetTrays} UNSTABLE!`
+          ? `UNSTABLE! (${pctText})`
           : status === 'ENTERING'
-          ? `TRAY ${completed}/${targetTrays} LOADING...`
+          ? `LOADING TRAY...`
           : status === 'COMPLETE'
-          ? `TRAYS ${completed}/${targetTrays} COMPLETE!`
-          : `TRAY ${completed}/${targetTrays} STERILIZING`;
-      drawGauge(ctx, 274, 39, 192, 18, ac.trayProgress, trayColor, trayText);
+          ? `COMPLETE! (100%)`
+          : `STERILIZING  ${pctText}`;
+      drawGauge(ctx, 254, 44, 238, 17, ac.trayProgress, trayColor, trayText);
     }
 
-    // Center Sector, Cycle Timer & Tray Status Indicator Pips
-    ctx.fillStyle = '#1b222c';
-    ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.roundRect(LOGICAL_WIDTH / 2 - 165, 8, 330, 52, 4);
-    ctx.fill();
-    ctx.stroke();
-
+    // MODULE 3: Current Level, Remaining Time & Completed Trays (x: 508..776)
+    drawHudModuleFrame(ctx, 508, 5, 268, 60, '#475569');
     ctx.textAlign = 'center';
     ctx.fillStyle = '#f2b705';
-    ctx.font = 'bold 12px Consolas, monospace';
-    ctx.fillText(`${level.code} // ${level.name}`, LOGICAL_WIDTH / 2, 22);
+    ctx.font = 'bold 11.5px Consolas, monospace';
+    ctx.fillText(`${level.code} // ${level.name}`, 642, 19);
 
     const isOvertime = state.levelTimeRemaining <= 0;
     ctx.fillStyle = isOvertime || state.levelTimeRemaining <= 12 ? '#ff4d2e' : '#f8fafc';
-    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.font = 'bold 17px Consolas, monospace';
     ctx.fillText(
-      isOvertime ? 'OVERTIME — FINISH TRAYS' : `${level.strictTimeLimit ? 'LIMIT ' : 'CYCLE '}${formatTimer(state.levelTimeRemaining)}`,
-      LOGICAL_WIDTH / 2,
-      41
+      isOvertime ? 'OVERTIME — FINISH TRAYS' : `${level.strictTimeLimit ? 'TIME LIMIT ' : 'TIME LEFT '}${formatTimer(state.levelTimeRemaining)}`,
+      642,
+      38
     );
 
-    // Miniature Sealed Tray Status Indicator Slots
+    // Completed Trays count + illuminated Tray Status Pips
     const totalSlots = level.targetTrays || 3;
     const completedSlots = ts ? ts.completedCount : 0;
     const multiSlot = Boolean(level.dualTargets || level.multiTarget);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.fillText(`TRAYS ${completedSlots}/${totalSlots}`, 522, 56);
+
     const pipW = 18;
     const gap = 5;
-    const rowW = totalSlots * pipW + (totalSlots - 1) * gap;
-    const startX = LOGICAL_WIDTH / 2 - rowW / 2;
+    const pipStartX = 626;
     for (let s = 0; s < totalSlots; s++) {
-      const px = startX + s * (pipW + gap);
+      const px = pipStartX + s * (pipW + gap);
       const isDone = multiSlot ? Boolean(acList[s] && acList[s].trayCompleted) : s < completedSlots;
       const isActive = multiSlot ? Boolean(acList[s] && acList[s].activeTray) : (s === completedSlots && ts && ts.activeTray);
       ctx.fillStyle = isDone ? '#10b981' : isActive ? '#0ea5e9' : '#0f172a';
       ctx.strokeStyle = isDone ? '#6ee7b7' : isActive ? '#7dd3fc' : '#475569';
       ctx.lineWidth = 1.2;
-      ctx.fillRect(px, 47, pipW, 8);
-      ctx.strokeRect(px, 47, pipW, 8);
+      ctx.fillRect(px, 47, pipW, 9);
+      ctx.strokeRect(px, 47, pipW, 9);
     }
 
-    // Score, Combo & Persistent Level Valve Activation Counter (Right-Center)
+    // MODULE 4: Valve Counter, Conveyor Direction & Score (x: 784..1028)
     const revMod = state.levelValveActivations % 3;
     const anyReversed = state.conveyors && state.conveyors.some((c) => c.reversed);
     const valveColor = anyReversed ? '#ff4d2e' : revMod === 2 ? '#fbbf24' : '#22d3ee';
-    const revSuffix = anyReversed ? ' [REV!]' : revMod === 2 ? ' [2/3 NEXT REV]' : ` [${revMod}/3]`;
-    ctx.textAlign = 'right';
+    const revSuffix = anyReversed ? ' [REV ACTIVE]' : revMod === 2 ? ' [2/3 NEXT REV!]' : ` [${revMod}/3]`;
+
+    drawHudModuleFrame(ctx, 784, 5, 244, 60, anyReversed ? '#ff4d2e' : revMod === 2 ? '#fbbf24' : '#334155');
+    ctx.textAlign = 'left';
     ctx.fillStyle = valveColor;
     ctx.font = 'bold 11px Consolas, monospace';
-    ctx.fillText(`VALVES: ${state.levelValveActivations}${revSuffix}  |  BEST ${state.highScore}`, 1014, 23);
+    ctx.fillText(`VALVES: ${state.levelValveActivations}${revSuffix}`, 794, 20);
+
+    // Explicit Conveyor Direction Telemetry Pill
+    const beltLabel = anyReversed
+      ? 'CONVEYOR: REVERSED <<'
+      : revMod === 2
+      ? 'CONVEYOR: WARN NEXT REV!'
+      : 'CONVEYOR: NORMAL >>';
+    const beltBg = anyReversed ? 'rgba(239, 68, 68, 0.2)' : revMod === 2 ? 'rgba(251, 191, 36, 0.16)' : 'rgba(14, 165, 233, 0.14)';
+    const beltCol = anyReversed ? '#fca5a5' : revMod === 2 ? '#fde68a' : '#7dd3fc';
+    ctx.fillStyle = beltBg;
+    ctx.fillRect(794, 26, 224, 15);
+    ctx.fillStyle = beltCol;
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.fillText(beltLabel, 799, 37);
 
     ctx.fillStyle = '#fbbf24';
-    ctx.font = 'bold 21px Consolas, monospace';
-    ctx.fillText(`${state.score}`, 1010, 48);
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText(`SCORE ${state.score}`, 794, 56);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.fillText(`BEST ${state.highScore}`, 1018, 56);
 
-    if (state.combo > 1) {
-      ctx.fillStyle = '#22d3ee';
-      ctx.font = 'bold 13px Consolas, monospace';
-      ctx.fillText(`x${state.combo} CHAIN`, 915, 48);
-    }
-
-    // Interactive HUD Buttons (Mute & Pause)
-    drawHudPill(ctx, 'mute_btn', 1036, 16, 98, 36, audio.muted ? 'SFX: OFF' : 'SFX: ON', audio.muted ? '#64748b' : '#22d3ee', () => {
-      audio.muted = !audio.muted;
-    });
+    // MODULE 5: Sound Mute, Volume Controls & Pause (x: 1036..1264)
+    drawHudModuleFrame(ctx, 1036, 5, 228, 60, '#334155');
+    drawHudPill(
+      ctx,
+      'mute_btn',
+      1042,
+      10,
+      92,
+      23,
+      audio.muted ? 'MUTE: ON' : 'SFX: ON',
+      audio.muted ? '#ef4444' : '#22d3ee',
+      () => {
+        toggleAudioMute();
+        if (!audio.muted) playSfx('ui');
+      }
+    );
 
     if (state.gameState === GAME_STATES.PLAYING || state.gameState === GAME_STATES.PAUSED) {
-      drawHudPill(ctx, 'pause_btn', 1146, 16, 110, 36, state.gameState === GAME_STATES.PAUSED ? 'RESUME' : 'PAUSE', '#f2b705', () => {
-        setGameState(state.gameState === GAME_STATES.PAUSED ? GAME_STATES.PLAYING : GAME_STATES.PAUSED);
-      });
+      drawHudPill(
+        ctx,
+        'pause_btn',
+        1140,
+        10,
+        118,
+        23,
+        state.gameState === GAME_STATES.PAUSED ? 'RESUME [P]' : 'PAUSE [P]',
+        '#f2b705',
+        () => {
+          setGameState(state.gameState === GAME_STATES.PAUSED ? GAME_STATES.PLAYING : GAME_STATES.PAUSED);
+        }
+      );
     }
+
+    // Volume Controls Row (-, clickable Volume Bar, +)
+    drawHudPill(ctx, 'vol_down_btn', 1042, 38, 28, 21, '-', '#cbd5e1', () => {
+      setAudioVolume(audio.volume - 0.1);
+      playSfx('ui');
+    });
+
+    const vBarX = 1074;
+    const vBarY = 38;
+    const vBarW = 152;
+    const vBarH = 21;
+    state.uiButtons.push({
+      id: 'vol_bar_btn',
+      x: vBarX,
+      y: vBarY,
+      w: vBarW,
+      h: vBarH,
+      onClick: (clickX) => {
+        const ratio = clamp((clickX - vBarX) / vBarW, 0, 1);
+        setAudioVolume(ratio);
+        playSfx('ui');
+      }
+    });
+    const volHovered = input.hoveredButtonId === 'vol_bar_btn';
+    ctx.fillStyle = '#090c10';
+    ctx.fillRect(vBarX, vBarY, vBarW, vBarH);
+    const fillRatio = audio.muted ? 0 : audio.volume;
+    ctx.fillStyle = audio.muted ? '#475569' : '#0ea5e9';
+    ctx.fillRect(vBarX + 2, vBarY + 2, (vBarW - 4) * fillRatio, vBarH - 4);
+    ctx.strokeStyle = volHovered ? '#22d3ee' : '#475569';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(vBarX, vBarY, vBarW, vBarH);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(audio.muted ? 'AUDIO MUTED' : `VOL ${Math.round(audio.volume * 100)}%`, vBarX + vBarW / 2, vBarY + vBarH / 2 + 0.5);
+    ctx.textBaseline = 'alphabetic';
+
+    drawHudPill(ctx, 'vol_up_btn', 1230, 38, 28, 21, '+', '#cbd5e1', () => {
+      setAudioVolume(audio.volume + 0.1);
+      playSfx('ui');
+    });
 
     // Bottom Status Bar
     ctx.fillStyle = '#11151a';
@@ -5672,8 +5929,8 @@
     // Controls legend
     ctx.textAlign = 'right';
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '11.5px Consolas, monospace';
-    ctx.fillText('WASD/ARROWS: MOVE  |  MOUSE + LMB: AIM & FIRE  |  E: INTERACT  |  SPACE/RMB: DASH  |  P/ESC: PAUSE  |  M: MUTE', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
+    ctx.font = '11px Consolas, monospace';
+    ctx.fillText('WASD: MOVE | LMB: FIRE | E: ACTIVATE | SPACE: DASH | P: PAUSE | M/[-/+]: AUDIO', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
   }
 
   function drawThreeZonePressureMeter(ctx, x, y, w, h, displayPressure, actualPressure, prefix) {
@@ -6435,11 +6692,11 @@
       py + 252,
       bw,
       54,
-      audio.muted ? 'SOUND: OFF' : 'SOUND: ON',
+      audio.muted ? `SOUND: OFF (${Math.round(audio.volume * 100)}%)` : `SOUND: ON (${Math.round(audio.volume * 100)}%)`,
       audio.muted ? '#64748b' : '#34d399',
-      audio.muted ? 'Audio synthesizer muted — click to enable SFX' : 'Web Audio industrial SFX active — click to mute',
+      audio.muted ? 'Audio muted — click to unmute (use -/+ keys for volume)' : 'Web Audio industrial SFX active — click to mute',
       () => {
-        audio.muted = !audio.muted;
+        toggleAudioMute();
         if (!audio.muted) playSfx('ui');
       }
     );
