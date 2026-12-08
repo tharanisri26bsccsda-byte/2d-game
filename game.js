@@ -63,6 +63,7 @@
         moltenTrim: '#e05310'
       },
       obstacles: [
+        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true },
         { x: 280, y: 215, w: 96, h: 96, label: 'HS-01' },
         { x: 904, y: 215, w: 96, h: 96, label: 'HS-02' },
         { x: 280, y: 445, w: 96, h: 96, label: 'HS-03' },
@@ -77,7 +78,6 @@
         { x: 450, y: 586, w: 380, h: 36, dirX: -1, dirY: 0, speed: 44 }
       ],
       coolingPlatforms: [
-        { x: 564, y: 316, w: 152, h: 112, label: 'SLAG PAD' },
         { x: 112, y: 320, w: 92, h: 104, label: 'QUENCH-W' },
         { x: 1076, y: 320, w: 92, h: 104, label: 'QUENCH-E' }
       ]
@@ -121,7 +121,7 @@
         moltenTrim: '#f28705'
       },
       obstacles: [
-        { x: 584, y: 316, w: 112, h: 112, label: 'CORE-M' },
+        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true },
         { x: 210, y: 324, w: 72, h: 96, label: 'VLV-W' },
         { x: 998, y: 324, w: 72, h: 96, label: 'VLV-E' }
       ],
@@ -190,6 +190,7 @@
         moltenTrim: '#ff6a00'
       },
       obstacles: [
+        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true },
         { x: 374, y: 336, w: 72, h: 72, label: 'GEN-A' },
         { x: 834, y: 336, w: 72, h: 72, label: 'GEN-B' },
         { x: 604, y: 185, w: 72, h: 64, label: 'BAFFLE-N' },
@@ -270,6 +271,12 @@
       sweepers: [],
       pickups: [],
       machinery: [],
+      mainAutoclave: {
+        pressure: 20,
+        doorOpen: 0,
+        ventTimer: 0,
+        surgeFlash: 0
+      },
       particles: [],
       scorchMarks: [],
       floatingTexts: []
@@ -748,9 +755,15 @@
       ...ob,
       index: idx,
       cooldown: 0,
-      maxCooldown: 12,
+      maxCooldown: ob.isMainAutoclave ? 8 : 12,
       activeFlash: 0
     }));
+    state.mainAutoclave = {
+      pressure: 18,
+      doorOpen: 0,
+      ventTimer: 0,
+      surgeFlash: 0
+    };
     state.particles = [];
     state.scorchMarks = [];
     state.floatingTexts = [];
@@ -835,7 +848,7 @@
 
     updateLevelProgression(dt, level);
     updatePlayer(dt, level);
-    updateMachinery(dt);
+    updateMachinery(dt, level);
     updateProjectiles(dt);
     updateEnemies(dt, level);
     updateHazards(dt, level);
@@ -1028,10 +1041,50 @@
     }
   }
 
-  function updateMachinery(dt) {
+  function updateMachinery(dt, level) {
     for (const m of state.machinery) {
       if (m.cooldown > 0) m.cooldown = Math.max(0, m.cooldown - dt);
       if (m.activeFlash > 0) m.activeFlash = Math.max(0, m.activeFlash - dt * 2.2);
+    }
+
+    // Simulate central Main Molten-Slag Autoclave chamber
+    const ac = state.mainAutoclave;
+    const mainMachine = state.machinery.find((m) => m.isMainAutoclave);
+    if (ac && mainMachine) {
+      if (ac.surgeFlash > 0) ac.surgeFlash = Math.max(0, ac.surgeFlash - dt * 2.0);
+
+      if (ac.ventTimer > 0) {
+        ac.ventTimer -= dt;
+        ac.doorOpen = lerp(ac.doorOpen, 1, Math.min(1, dt * 8));
+        // Blast steam from the 4 side pipes while doors are open
+        if (Math.random() < dt * 28) {
+          const pipeOffsets = [
+            { dx: -mainMachine.w / 2 - 12, dy: -28, vx: -75, vy: -18 },
+            { dx: mainMachine.w / 2 + 12, dy: -28, vx: 75, vy: -18 },
+            { dx: -mainMachine.w / 2 - 12, dy: 24, vx: -75, vy: 18 },
+            { dx: mainMachine.w / 2 + 12, dy: 24, vx: 75, vy: 18 }
+          ];
+          const po = pipeOffsets[Math.floor(Math.random() * pipeOffsets.length)];
+          spawnSmokePuff(
+            mainMachine.x + mainMachine.w / 2 + po.dx,
+            mainMachine.y + mainMachine.h / 2 + po.dy,
+            po.vx,
+            po.vy,
+            8,
+            30,
+            0.75,
+            'rgba(226, 232, 240, 0.34)'
+          );
+        }
+      } else {
+        ac.doorOpen = lerp(ac.doorOpen, 0, Math.min(1, dt * 6));
+        const pressureRate = 4.5 + level.id * 1.1;
+        ac.pressure = Math.min(100, ac.pressure + pressureRate * dt);
+
+        if (ac.pressure >= 100) {
+          triggerAutoclaveOverpressure(mainMachine, ac);
+        }
+      }
     }
 
     if (input.interactBuffered) {
@@ -1044,9 +1097,29 @@
     }
   }
 
+  function triggerAutoclaveOverpressure(machine, ac) {
+    ac.pressure = 55;
+    ac.surgeFlash = 1.0;
+    const cx = machine.x + machine.w / 2;
+    const cy = machine.y + machine.h / 2;
+
+    addCameraShake(7);
+    playSfx('explode');
+    spawnShockwave(cx, cy, 150, '#ff4d2e');
+    spawnBurst(cx, cy, 18, '#ff7b1c', 210);
+    spawnFloatingText(cx, machine.y - 24, 'AUTOCLAVE SURGE!', '#ff3b2f');
+
+    // Spawn 3 telegraphed slag eruptions around the central chamber
+    for (let k = 0; k < 3; k++) {
+      const a = Math.random() * Math.PI * 2 + (k * Math.PI * 2) / 3;
+      const dist = 128 + Math.random() * 50;
+      spawnMortarZone(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist);
+    }
+  }
+
   function findNearestInteractableMachine(px, py) {
     let best = null;
-    let bestDist = 48;
+    let bestDist = 52;
     for (const m of state.machinery) {
       const closestX = clamp(px, m.x, m.x + m.w);
       const closestY = clamp(py, m.y, m.y + m.h);
@@ -1062,13 +1135,49 @@
   function interactWithMachinery(machine) {
     const p = state.player;
     if (machine.cooldown > 0) {
-      spawnFloatingText(machine.x + machine.w / 2, machine.y - 12, `RECHARGING ${Math.ceil(machine.cooldown)}s`, '#94a3b8');
+      spawnFloatingText(machine.x + machine.w / 2, machine.y - 14, `RECHARGING ${Math.ceil(machine.cooldown)}s`, '#94a3b8');
       playSfx('ui');
       return;
     }
 
     machine.cooldown = machine.maxCooldown;
     machine.activeFlash = 1.0;
+
+    const cx = machine.x + machine.w / 2;
+    const cy = machine.y + machine.h / 2;
+
+    if (machine.isMainAutoclave) {
+      const ac = state.mainAutoclave;
+      ac.pressure = Math.max(0, ac.pressure - 58);
+      ac.ventTimer = 2.2;
+
+      p.workTimer = 0.48;
+      p.heat = 0;
+      p.overheated = false;
+      p.overheatTimer = 0;
+      p.hp = Math.min(p.maxHp, p.hp + 15);
+      state.score += 300;
+      if (state.levelTimeRemaining > 1.0) {
+        state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 4.0);
+      }
+
+      playSfx('vent');
+      addCameraShake(6);
+      spawnShockwave(cx, cy, 155, '#22d3ee');
+      spawnBurst(cx, cy, 20, '#67e8f9', 200);
+      spawnFloatingText(cx, machine.y - 22, 'CHAMBER STABILIZED! +15 HULL / -4s', '#22d3ee');
+
+      for (const e of state.enemies) {
+        const dist = Math.hypot(e.x - cx, e.y - cy);
+        if (dist < 155 && dist > 0.01) {
+          const push = (1 - dist / 155) * 420;
+          e.vx += ((e.x - cx) / dist) * push;
+          e.vy += ((e.y - cy) / dist) * push;
+          e.hp -= 28;
+        }
+      }
+      return;
+    }
 
     p.workTimer = 0.42;
     p.heat = 0;
@@ -1079,9 +1188,6 @@
     if (state.levelTimeRemaining > 1.0) {
       state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 2.0);
     }
-
-    const cx = machine.x + machine.w / 2;
-    const cy = machine.y + machine.h / 2;
 
     playSfx('vent');
     addCameraShake(4);
@@ -2466,6 +2572,11 @@
       const isNearest = nearest && nearest.index === ob.index;
       const isReady = (ob.cooldown || 0) <= 0;
 
+      if (ob.isMainAutoclave) {
+        renderMainAutoclave(ctx, ob, isNearest, isReady);
+        continue;
+      }
+
       // Drop shadow
       ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
       ctx.fillRect(ob.x + 6, ob.y + 7, ob.w, ob.h);
@@ -2563,6 +2674,293 @@
         ctx.fillText(label, cx, by + badgeH / 2 + 0.5);
         ctx.textBaseline = 'alphabetic';
       }
+    }
+  }
+
+  function renderMainAutoclave(ctx, ob, isNearest, isReady) {
+    const t = state.timeElapsed;
+    const ac = state.mainAutoclave;
+    const pressureRatio = clamp(ac.pressure / 100, 0, 1);
+    const critical = pressureRatio >= 0.75;
+
+    // Subtle mechanical vibration when pressure is high
+    const jitterAmp = critical ? (pressureRatio - 0.7) * 5 : 0;
+    const jx = jitterAmp > 0 ? (Math.random() - 0.5) * jitterAmp : 0;
+    const jy = jitterAmp > 0 ? (Math.random() - 0.5) * jitterAmp : 0;
+
+    const x = ob.x + jx;
+    const y = ob.y + jy;
+    const w = ob.w;
+    const h = ob.h;
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+
+    // 1. Ground shadow & molten under-glow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.beginPath();
+    ctx.roundRect(x + 7, y + 9, w, h, 10);
+    ctx.fill();
+
+    const aura = ctx.createRadialGradient(cx, cy, 32, cx, cy, 120);
+    aura.addColorStop(0, critical ? 'rgba(255, 59, 47, 0.34)' : 'rgba(255, 123, 28, 0.24)');
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 120, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Steam Pipes (4 flanged industrial conduits extending from sides)
+    for (const py of [y + 32, y + h - 42]) {
+      // Left & right pipes
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(x - 16, py, 18, 12);
+      ctx.strokeRect(x - 16, py, 18, 12);
+      ctx.fillRect(x + w - 2, py, 18, 12);
+      ctx.strokeRect(x + w - 2, py, 18, 12);
+
+      // Brass pressure flange collars
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(x - 12, py - 2, 5, 16);
+      ctx.fillRect(x + w + 7, py - 2, 5, 16);
+    }
+
+    // Top vertical exhaust stacks
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(x + 30, y - 10, 14, 12);
+    ctx.fillRect(x + w - 44, y - 10, 14, 12);
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(x + 28, y - 10, 18, 4);
+    ctx.fillRect(x + w - 46, y - 10, 18, 4);
+
+    // 3. Large Industrial Pressure Chamber Hull
+    const hullGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+    hullGrad.addColorStop(0, '#3e4a59');
+    hullGrad.addColorStop(0.55, '#222a35');
+    hullGrad.addColorStop(1, '#12171e');
+    ctx.fillStyle = hullGrad;
+    ctx.strokeStyle = isNearest ? (isReady ? '#22d3ee' : '#f59e0b') : '#64748b';
+    ctx.lineWidth = isNearest ? 3 : 2.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner bolted bezel
+    ctx.strokeStyle = 'rgba(242, 183, 5, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x + 6, y + 6, w - 12, h - 12, 7);
+    ctx.stroke();
+
+    // 4. Glowing Molten-Slag Interior Cavity
+    const bayX = x + 22;
+    const bayY = y + 26;
+    const bayW = w - 44;
+    const bayH = h - 62;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(bayX, bayY, bayW, bayH, 6);
+    ctx.clip();
+
+    const slagGrad = ctx.createRadialGradient(cx, bayY + bayH / 2, 4, cx, bayY + bayH / 2, bayW * 0.68);
+    slagGrad.addColorStop(0, '#fef08a');
+    slagGrad.addColorStop(0.42, '#ff7b1c');
+    slagGrad.addColorStop(0.82, '#c2410c');
+    slagGrad.addColorStop(1, '#450a0a');
+    ctx.fillStyle = slagGrad;
+    ctx.fillRect(bayX, bayY, bayW, bayH);
+
+    // Churning animated molten-slag ripples inside chamber
+    ctx.strokeStyle = 'rgba(254, 249, 195, 0.72)';
+    ctx.lineWidth = 2;
+    for (let row = 0; row < 3; row++) {
+      const ry = bayY + 18 + row * 19;
+      ctx.beginPath();
+      for (let lx = bayX; lx <= bayX + bayW; lx += 8) {
+        const wy = ry + Math.sin(lx * 0.14 + t * 4.5 + row * 1.7) * 3.5;
+        if (lx === bayX) ctx.moveTo(lx, wy);
+        else ctx.lineTo(lx, wy);
+      }
+      ctx.stroke();
+    }
+
+    // 5. Sealed Metal Doors (slide left/right open during venting!)
+    const slide = ac.doorOpen * (bayW * 0.44);
+    const doorW = bayW / 2 + 1;
+
+    // Left sealed blast door
+    ctx.fillStyle = '#2b3441';
+    ctx.fillRect(bayX - slide, bayY, doorW, bayH);
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bayX - slide, bayY, doorW, bayH);
+
+    // Right sealed blast door
+    ctx.fillStyle = '#262e3a';
+    ctx.fillRect(cx + slide - 1, bayY, doorW, bayH);
+    ctx.strokeRect(cx + slide - 1, bayY, doorW, bayH);
+
+    // Door reinforcement ribs & center magma seam glow
+    ctx.fillStyle = '#141920';
+    ctx.fillRect(bayX + 8 - slide, bayY + 12, doorW - 18, 6);
+    ctx.fillRect(bayX + 8 - slide, bayY + bayH - 18, doorW - 18, 6);
+    ctx.fillRect(cx + 10 + slide, bayY + 12, doorW - 18, 6);
+    ctx.fillRect(cx + 10 + slide, bayY + bayH - 18, doorW - 18, 6);
+
+    if (ac.doorOpen < 0.08) {
+      // Glowing molten seam between sealed metal doors
+      ctx.strokeStyle = critical ? '#ff4d2e' : '#ff9e2c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, bayY + 4);
+      ctx.lineTo(cx, bayY + bayH - 4);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Armored sight-glass aperture over sealed doors so molten interior always glows visibly
+    if (ac.doorOpen < 0.35) {
+      const glassAlpha = 1 - ac.doorOpen * 2.8;
+      ctx.save();
+      ctx.globalAlpha = clamp(glassAlpha, 0, 1);
+      ctx.fillStyle = '#11161d';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, bayY + bayH / 2, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const innerGlow = ctx.createRadialGradient(cx, bayY + bayH / 2, 2, cx, bayY + bayH / 2, 12);
+      innerGlow.addColorStop(0, '#fef08a');
+      innerGlow.addColorStop(0.6, '#ff6a00');
+      innerGlow.addColorStop(1, '#7f1d1d');
+      ctx.fillStyle = innerGlow;
+      ctx.beginPath();
+      ctx.arc(cx, bayY + bayH / 2, 11.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Chamber viewport frame
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(bayX, bayY, bayW, bayH, 6);
+    ctx.stroke();
+
+    // 6. Analog Pressure Gauge (Upper-Left of Chamber)
+    const gx = x + 22;
+    const gy = y + 18;
+    ctx.fillStyle = '#090c10';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(gx, gy, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(gx, gy, 8.5, -0.3, 0.8);
+    ctx.stroke();
+
+    const needleAngle = -Math.PI * 0.8 + pressureRatio * Math.PI * 1.4 + Math.sin(t * 16) * 0.06;
+    ctx.strokeStyle = critical ? '#ff3b2f' : '#fbbf24';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + Math.cos(needleAngle) * 8.5, gy + Math.sin(needleAngle) * 8.5);
+    ctx.stroke();
+
+    // 7. Warning Lights (Top Corners — Amber -> Rapid Crimson Strobe)
+    const strobeSpeed = critical ? 11 : 3.2;
+    for (let li = 0; li < 2; li++) {
+      const lx = li === 0 ? x + w - 26 : x + w - 12;
+      const ly = y + 15;
+      const on = Math.sin(t * strobeSpeed + li * Math.PI) > 0;
+      const lightRgb = critical ? '255, 42, 58' : '255, 145, 28';
+
+      if (on) {
+        const lGlow = ctx.createRadialGradient(lx, ly, 1, lx, ly, 16);
+        lGlow.addColorStop(0, `rgba(${lightRgb}, 0.85)`);
+        lGlow.addColorStop(1, `rgba(${lightRgb}, 0)`);
+        ctx.fillStyle = lGlow;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = on ? `rgb(${lightRgb})` : '#3b1510';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 8. Interactive Control Panel (Front Apron Console)
+    const cpX = x + 16;
+    const cpY = y + h - 30;
+    const cpW = w - 32;
+    const cpH = 22;
+
+    ctx.fillStyle = '#0c1118';
+    ctx.strokeStyle = isNearest ? '#22d3ee' : '#475569';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(cpX, cpY, cpW, cpH, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pressure LED bar on control panel
+    const barW = cpW - 44;
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(cpX + 8, cpY + 7, barW, 8);
+    ctx.fillStyle = critical ? '#ff3b2f' : pressureRatio > 0.45 ? '#f59e0b' : '#22d3ee';
+    ctx.fillRect(cpX + 8, cpY + 7, barW * pressureRatio, 8);
+
+    // Control panel readiness LED buttons
+    ctx.fillStyle = isReady ? '#22d3ee' : '#64748b';
+    ctx.fillRect(cpX + cpW - 28, cpY + 6, 8, 10);
+    ctx.fillStyle = isReady ? '#facc15' : '#475569';
+    ctx.fillRect(cpX + cpW - 16, cpY + 6, 8, 10);
+
+    // Interactive [E] prompt above Main Autoclave
+    if (isNearest) {
+      const badgeW = isReady ? 148 : 112;
+      const badgeH = 24;
+      const bx = cx - badgeW / 2;
+      const by = y - 34;
+      const label = isReady ? '[E] STABILIZE CORE' : `VENTING ${Math.ceil(ob.cooldown)}s`;
+      const accent = isReady ? '#22d3ee' : '#94a3b8';
+
+      state.uiButtons.push({
+        id: `machinery_btn_${ob.index}`,
+        x: bx,
+        y: by,
+        w: badgeW,
+        h: badgeH,
+        onClick: () => interactWithMachinery(ob)
+      });
+
+      const hovered = input.hoveredButtonId === `machinery_btn_${ob.index}`;
+      ctx.fillStyle = hovered ? '#1e293b' : 'rgba(9, 12, 16, 0.94)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, badgeW, badgeH, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.font = 'bold 11px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, by + badgeH / 2 + 0.5);
+      ctx.textBaseline = 'alphabetic';
     }
   }
 
@@ -3082,6 +3480,13 @@
     // Nozzle Heat Gauge (Below Hull)
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
     drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
+
+    // Main Autoclave Core Pressure Gauge (Left-Center)
+    const ac = state.mainAutoclave;
+    if (ac) {
+      const acColor = ac.pressure >= 75 ? '#ff2a3a' : ac.pressure >= 45 ? '#f59e0b' : '#22d3ee';
+      drawGauge(ctx, 278, 20, 182, 26, ac.pressure / 100, acColor, `CORE PRESSURE ${Math.round(ac.pressure)}%`);
+    }
 
     // Center Sector & Cycle Timer Plaque
     ctx.fillStyle = '#1b222c';
