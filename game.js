@@ -236,7 +236,17 @@
   let canvas = null;
   let ctx = null;
   let floorBuffer = null;
+  let vignetteBuffer = null;
   let lastTimestamp = 0;
+
+  const renderCache = {
+    glowSprites: {},
+    subfloorLavaGrad: null,
+    hudTopGrad: null,
+    initialized: false
+  };
+
+  const buttonAnim = Object.create(null);
 
   const input = {
     keys: new Set(),
@@ -247,7 +257,13 @@
     mouseClicked: false,
     dashBuffered: false,
     interactBuffered: false,
-    hoveredButtonId: null
+    hoveredButtonId: null,
+    lastHoveredId: null,
+    hoverSfxTime: 0,
+    touchActive: false,
+    touchMoveX: 0,
+    touchMoveY: 0,
+    touchFiring: false
   };
 
   function loadAudioVolume() {
@@ -436,13 +452,64 @@
   // 3. INITIALIZATION
   // ============================================================================
 
+  function createGlowSprite(rgbString) {
+    const size = 128;
+    const off = document.createElement('canvas');
+    off.width = size;
+    off.height = size;
+    const gctx = off.getContext('2d');
+    const c = size / 2;
+    const grad = gctx.createRadialGradient(c, c, 2, c, c, c);
+    grad.addColorStop(0, `rgba(${rgbString}, 0.85)`);
+    grad.addColorStop(0.4, `rgba(${rgbString}, 0.35)`);
+    grad.addColorStop(1, `rgba(${rgbString}, 0)`);
+    gctx.fillStyle = grad;
+    gctx.fillRect(0, 0, size, size);
+    return off;
+  }
+
+  function ensureRenderCache() {
+    if (renderCache.initialized || !ctx) return;
+    renderCache.glowSprites = {
+      amber: createGlowSprite('255, 130, 28'),
+      cyan: createGlowSprite('34, 211, 238'),
+      red: createGlowSprite('255, 48, 36'),
+      emerald: createGlowSprite('16, 185, 129')
+    };
+    const lGrad = ctx.createLinearGradient(0, 68, 0, LOGICAL_HEIGHT - 44);
+    lGrad.addColorStop(0, '#5a1306');
+    lGrad.addColorStop(0.5, '#c2360a');
+    lGrad.addColorStop(1, '#6b1407');
+    renderCache.subfloorLavaGrad = lGrad;
+
+    const hGrad = ctx.createLinearGradient(0, 0, 0, 70);
+    hGrad.addColorStop(0, '#0f141a');
+    hGrad.addColorStop(1, '#141a22');
+    renderCache.hudTopGrad = hGrad;
+
+    const vig = document.createElement('canvas');
+    vig.width = ARENA.w;
+    vig.height = ARENA.h;
+    const vctx = vig.getContext('2d');
+    const rGrad = vctx.createRadialGradient(ARENA.w / 2, ARENA.h / 2, 260, ARENA.w / 2, ARENA.h / 2, 740);
+    rGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    rGrad.addColorStop(1, 'rgba(5, 7, 10, 0.5)');
+    vctx.fillStyle = rGrad;
+    vctx.fillRect(0, 0, ARENA.w, ARENA.h);
+    vignetteBuffer = vig;
+
+    renderCache.initialized = true;
+  }
+
   function initGame() {
     canvas = document.getElementById('gameCanvas');
     if (!canvas) return;
     ctx = canvas.getContext('2d');
 
     initCanvas();
+    ensureRenderCache();
     bindInputEvents();
+    bindTouchControls();
     loadLevel(0, false);
     setGameState(GAME_STATES.TITLE);
 
@@ -729,6 +796,7 @@
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
         osc.start(now);
         osc.stop(now + 0.37);
+        playSteamNoise(0.28, 920, 0.12);
         break;
       }
       case 'sizzle': {
@@ -739,6 +807,17 @@
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
         osc.start(now);
         osc.stop(now + 0.21);
+        playSteamNoise(0.14, 2400, 0.08);
+        break;
+      }
+      case 'hover': {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(620, now);
+        osc.frequency.exponentialRampToValueAtTime(840, now + 0.032);
+        gain.gain.setValueAtTime(0.03, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+        osc.start(now);
+        osc.stop(now + 0.04);
         break;
       }
       default: {
@@ -748,7 +827,7 @@
   }
 
   // ============================================================================
-  // 4. INPUT HANDLING (Keyboard + Mouse)
+  // 4. INPUT HANDLING (Keyboard + Mouse + Responsive Touch)
   // ============================================================================
 
   function bindInputEvents() {
@@ -761,6 +840,169 @@
     canvas.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('mouseup', handleMouseUp);
     canvas.addEventListener('contextmenu', handleContextMenu);
+    canvas.addEventListener('touchstart', handleCanvasTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', handleCanvasTouchMove, { passive: false });
+    canvas.addEventListener('touchend', handleCanvasTouchEnd, { passive: false });
+  }
+
+  function enableTouchMode() {
+    if (!input.touchActive) {
+      input.touchActive = true;
+      if (document.body) {
+        document.body.classList.add('touch-active');
+      }
+    }
+  }
+
+  function handleCanvasTouchStart(e) {
+    initAudio();
+    enableTouchMode();
+    if (!e.touches || e.touches.length === 0) return;
+    const t = e.touches[0];
+    const pos = screenToWorld(t.clientX, t.clientY);
+    input.mouseX = clamp(pos.x, 0, LOGICAL_WIDTH);
+    input.mouseY = clamp(pos.y, 0, LOGICAL_HEIGHT);
+    updateHoveredButton();
+    if (handleOverlayPointerAction(input.mouseX, input.mouseY)) {
+      e.preventDefault();
+      return;
+    }
+    if (state.gameState === GAME_STATES.PLAYING) {
+      e.preventDefault();
+      input.mouseLeftDown = true;
+      input.mouseClicked = true;
+    }
+  }
+
+  function handleCanvasTouchMove(e) {
+    if (!e.touches || e.touches.length === 0) return;
+    const t = e.touches[0];
+    const pos = screenToWorld(t.clientX, t.clientY);
+    input.mouseX = clamp(pos.x, 0, LOGICAL_WIDTH);
+    input.mouseY = clamp(pos.y, 0, LOGICAL_HEIGHT);
+    if (state.gameState === GAME_STATES.PLAYING) {
+      e.preventDefault();
+    }
+  }
+
+  function handleCanvasTouchEnd() {
+    input.mouseLeftDown = false;
+  }
+
+  function bindTouchControls() {
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      enableTouchMode();
+    }
+    const joy = document.getElementById('touchJoystick');
+    const knob = document.getElementById('touchJoystickKnob');
+    const btnUse = document.getElementById('touchBtnUse');
+    const btnDash = document.getElementById('touchBtnDash');
+    const btnFire = document.getElementById('touchBtnFire');
+    if (!joy || !knob) return;
+
+    let activeTouchId = null;
+
+    const resetKnob = () => {
+      activeTouchId = null;
+      input.touchMoveX = 0;
+      input.touchMoveY = 0;
+      knob.style.transform = 'translate(-50%, -50%)';
+    };
+
+    const updateStick = (clientX, clientY) => {
+      const rect = joy.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = rect.width * 0.36;
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const d = Math.hypot(dx, dy) || 1;
+      const clampedD = Math.min(d, maxR);
+      const nx = (dx / d) * (clampedD / maxR);
+      const ny = (dy / d) * (clampedD / maxR);
+      input.touchMoveX = Math.abs(nx) < 0.14 ? 0 : nx;
+      input.touchMoveY = Math.abs(ny) < 0.14 ? 0 : ny;
+      knob.style.transform = `translate(calc(-50% + ${(dx / d) * clampedD}px), calc(-50% + ${(dy / d) * clampedD}px))`;
+    };
+
+    joy.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      initAudio();
+      enableTouchMode();
+      if (activeTouchId === null && e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        activeTouchId = t.identifier;
+        updateStick(t.clientX, t.clientY);
+      }
+    }, { passive: false });
+
+    joy.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      for (const t of e.changedTouches) {
+        if (t.identifier === activeTouchId) {
+          updateStick(t.clientX, t.clientY);
+          break;
+        }
+      }
+    }, { passive: false });
+
+    const endStick = (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === activeTouchId) {
+          resetKnob();
+          break;
+        }
+      }
+    };
+    joy.addEventListener('touchend', endStick);
+    joy.addEventListener('touchcancel', endStick);
+
+    if (btnUse) {
+      btnUse.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        initAudio();
+        btnUse.classList.add('pressed');
+        if (state.gameState === GAME_STATES.PLAYING) {
+          input.interactBuffered = true;
+        }
+      }, { passive: false });
+      btnUse.addEventListener('touchend', () => btnUse.classList.remove('pressed'));
+    }
+
+    if (btnDash) {
+      btnDash.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        initAudio();
+        btnDash.classList.add('pressed');
+        if (state.gameState === GAME_STATES.PLAYING) {
+          input.dashBuffered = true;
+        }
+      }, { passive: false });
+      btnDash.addEventListener('touchend', () => btnDash.classList.remove('pressed'));
+    }
+
+    if (btnFire) {
+      btnFire.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        initAudio();
+        btnFire.classList.add('pressed');
+        input.touchFiring = true;
+        if (state.gameState === GAME_STATES.PLAYING && state.enemies.length > 0) {
+          const p = state.player;
+          const ne = [...state.enemies].sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+          if (ne) {
+            input.mouseX = ne.x;
+            input.mouseY = ne.y;
+          }
+        }
+      }, { passive: false });
+      const stopFire = () => {
+        btnFire.classList.remove('pressed');
+        input.touchFiring = false;
+      };
+      btnFire.addEventListener('touchend', stopFire);
+      btnFire.addEventListener('touchcancel', stopFire);
+    }
   }
 
   function handleWindowBlur() {
@@ -903,6 +1145,7 @@
   }
 
   function updateHoveredButton() {
+    const prevId = input.hoveredButtonId;
     input.hoveredButtonId = null;
     for (let i = state.uiButtons.length - 1; i >= 0; i--) {
       const btn = state.uiButtons[i];
@@ -916,6 +1159,13 @@
         break;
       }
     }
+    if (input.hoveredButtonId && input.hoveredButtonId !== prevId) {
+      const now = performance.now();
+      if (now - input.hoverSfxTime > 70) {
+        input.hoverSfxTime = now;
+        playSfx('hover');
+      }
+    }
     updateCanvasCursor();
   }
 
@@ -923,6 +1173,8 @@
     for (let i = state.uiButtons.length - 1; i >= 0; i--) {
       const btn = state.uiButtons[i];
       if (x >= btn.x && x <= btn.x + btn.w && y >= btn.y && y <= btn.y + btn.h) {
+        const anim = buttonAnim[btn.id] || (buttonAnim[btn.id] = { hover: 0, press: 0 });
+        anim.press = 1;
         btn.onClick(x, y);
         return true;
       }
@@ -938,8 +1190,16 @@
     if (input.keys.has('KeyA') || input.keys.has('ArrowLeft')) dx -= 1;
     if (input.keys.has('KeyD') || input.keys.has('ArrowRight')) dx += 1;
 
+    if (dx === 0 && dy === 0 && (input.touchMoveX !== 0 || input.touchMoveY !== 0)) {
+      dx = input.touchMoveX;
+      dy = input.touchMoveY;
+    }
+
     const len = Math.hypot(dx, dy);
-    if (len > 0) {
+    if (len > 1) {
+      dx /= len;
+      dy /= len;
+    } else if (len > 0 && (input.keys.size > 0)) {
       dx /= len;
       dy /= len;
     }
@@ -952,8 +1212,12 @@
 
   function setGameState(nextState) {
     state.gameState = nextState;
+    if (document.body) {
+      document.body.classList.toggle('is-playing', nextState === GAME_STATES.PLAYING);
+    }
     if (nextState !== GAME_STATES.PLAYING) {
       input.mouseLeftDown = false;
+      input.touchFiring = false;
       input.dashBuffered = false;
       input.interactBuffered = false;
     }
@@ -1194,14 +1458,15 @@
   function findSafePlayerSpawn(level) {
     const candidates = [
       { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h - 92 },
-      { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h - 78 },
+      { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h - 52 },
       { x: LOGICAL_WIDTH / 2, y: ARENA.y + 78 },
       { x: ARENA.x + 90, y: ARENA.y + ARENA.h / 2 }
     ];
     for (const c of candidates) {
       const blocked = level.obstacles.some((ob) => circleVsRect(c.x, c.y, 26, ob));
       const onConveyor = (level.conveyors || []).some((cv) => circleVsRect(c.x, c.y, 22, cv));
-      if (!blocked && !onConveyor) return c;
+      const onGrate = (level.lavaGrates || []).some((gr) => circleVsRect(c.x, c.y, 24, gr));
+      if (!blocked && !onConveyor && !onGrate) return c;
     }
     return { x: ARENA.x + 80, y: ARENA.y + ARENA.h - 80 };
   }
@@ -1222,8 +1487,24 @@
     requestAnimationFrame(gameLoop);
   }
 
+  function updateButtonAnimations(dt) {
+    const k = Math.min(1, dt * 14);
+    for (const id of Object.keys(buttonAnim)) {
+      const a = buttonAnim[id];
+      const targetHover = input.hoveredButtonId === id ? 1 : 0;
+      a.hover = lerp(a.hover || 0, targetHover, k);
+      a.press = Math.max(0, (a.press || 0) - dt * 5.2);
+    }
+  }
+
+  function getButtonAnimState(id, hovered) {
+    const a = buttonAnim[id] || (buttonAnim[id] = { hover: hovered ? 1 : 0, press: 0 });
+    return { hover: hovered ? Math.max(a.hover, 0.25) : a.hover, press: a.press };
+  }
+
   function update(dt) {
     state.timeElapsed += dt;
+    updateButtonAnimations(dt);
     updateCameraShake(dt);
 
     if (state.flashAlpha > 0) {
@@ -1531,8 +1812,16 @@
       p.walkCycle += dt * (6 + 6.5 * p.moveIntensity);
     }
 
-    // Weapon firing (Left Mouse Button or KeyJ)
-    const wantsFire = input.mouseLeftDown || input.keys.has('KeyJ');
+    // Weapon firing (Left Mouse Button, KeyJ, or Mobile Touch Fire)
+    if (input.touchFiring && state.enemies.length > 0) {
+      const ne = [...state.enemies].sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      if (ne) {
+        input.mouseX = ne.x;
+        input.mouseY = ne.y;
+        p.angle = Math.atan2(ne.y - p.y, ne.x - p.x);
+      }
+    }
+    const wantsFire = input.mouseLeftDown || input.touchFiring || input.keys.has('KeyJ');
     if (wantsFire && p.fireCooldown <= 0 && !p.overheated && p.dashActiveTimer <= 0) {
       fireCryoBolt(p);
     }
@@ -3749,33 +4038,41 @@
   function renderFoundrySubfloorParallax(ctx, level, parallax) {
     const t = state.timeElapsed;
 
-    // Deep molten cavern sub-floor beneath grates and outer moat
-    const lavaGrad = ctx.createLinearGradient(0, 68, 0, LOGICAL_HEIGHT - 44);
-    lavaGrad.addColorStop(0, '#5a1306');
-    lavaGrad.addColorStop(0.5, '#c2360a');
-    lavaGrad.addColorStop(1, '#6b1407');
-    ctx.fillStyle = lavaGrad;
+    // Deep molten cavern sub-floor beneath grates and outer moat (cached gradient)
+    ctx.fillStyle = renderCache.subfloorLavaGrad || '#7c1e09';
     ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
 
     ctx.save();
     ctx.translate(-parallax.x, -parallax.y);
 
-    // Flowing molten magma ribbons visible through grates and outer lava channels
+    // Flowing molten magma ribbons + glowing convection pockets visible through grates and moat
     for (let row = 0; row < 6; row++) {
       const baseY = 120 + row * 105;
-      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 138, 28, 0.52)' : 'rgba(251, 191, 36, 0.34)';
+      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 138, 28, 0.54)' : 'rgba(251, 191, 36, 0.36)';
       ctx.beginPath();
-      for (let x = -40; x <= LOGICAL_WIDTH + 40; x += 48) {
+      for (let x = -40; x <= LOGICAL_WIDTH + 40; x += 64) {
         const wy = baseY + Math.sin(x * 0.015 + t * 1.6 + row) * 14;
         if (x === -40) ctx.moveTo(x, wy);
         else ctx.lineTo(x, wy);
       }
-      for (let x = LOGICAL_WIDTH + 40; x >= -40; x -= 48) {
+      for (let x = LOGICAL_WIDTH + 40; x >= -40; x -= 64) {
         const wy = baseY + 34 + Math.cos(x * 0.015 - t * 1.2 + row) * 10;
         ctx.lineTo(x, wy);
       }
       ctx.closePath();
       ctx.fill();
+    }
+
+    // Incandescent magma hotspots drifting below floor grates
+    const amberGlow = renderCache.glowSprites.amber;
+    if (amberGlow) {
+      ctx.globalAlpha = 0.28 + 0.1 * Math.sin(t * 2.4);
+      for (let k = 0; k < 5; k++) {
+        const gx = ((k * 290 + t * (26 + k * 5)) % (LOGICAL_WIDTH + 160)) - 80;
+        const gy = 140 + ((k * 137) % 440);
+        ctx.drawImage(amberGlow, gx - 95, gy - 95, 190, 190);
+      }
+      ctx.globalAlpha = 1;
     }
 
     // Deep sub-floor steel support girders (parallax depth)
@@ -3810,10 +4107,31 @@
     // 1. Animated Multi-Lane Industrial Conveyor Belts, Rollers, Motors & Belt Trays
     renderConveyorSystem(ctx, level, t);
 
-    // 2. Cooling Slag Platforms glowing thermal vents
+    // 1B. Animated Steam Pressure Pulse Nodes flowing from Open Valves into Chambers
+    const cyanGlow = renderCache.glowSprites.cyan;
+    for (const v of state.valves) {
+      const ob = level.obstacles.find((o) => o.isMainAutoclave && (o.targetIndex || 0) === (v.targetIndex || 0));
+      if (!ob) continue;
+      const ox = ob.x + ob.w / 2;
+      const oy = ob.y + ob.h / 2;
+      const pulsePhase = (t * (v.openTimer > 0 ? 1.8 : 0.65) + (v.x * 0.01)) % 1;
+      const px = lerp(v.x, ox, pulsePhase);
+      const py = lerp(v.y, oy, pulsePhase);
+      ctx.fillStyle = v.openTimer > 0 ? '#67e8f9' : 'rgba(245, 158, 11, 0.55)';
+      ctx.beginPath();
+      ctx.arc(px, py, v.openTimer > 0 ? 4.2 : 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. Cooling Slag Platforms glowing thermal vents + cryo mist halo
     if (level.coolingPlatforms) {
       const coolPulse = 0.45 + 0.25 * Math.sin(t * 2.8);
       for (const cp of level.coolingPlatforms) {
+        if (cyanGlow) {
+          ctx.globalAlpha = 0.16 + 0.08 * Math.sin(t * 2.5);
+          ctx.drawImage(cyanGlow, cp.x - 16, cp.y - 16, cp.w + 32, cp.h + 32);
+          ctx.globalAlpha = 1;
+        }
         ctx.strokeStyle = `rgba(34, 211, 238, ${coolPulse})`;
         ctx.lineWidth = 2;
         for (let vx = cp.x + 18; vx < cp.x + cp.w - 14; vx += 18) {
@@ -3856,16 +4174,14 @@
 
     for (let i = 0; i < corners.length; i++) {
       const c = corners[i];
-      const glowAlpha = 0.25 + 0.25 * Math.sin(t * beaconSpeed + i * 1.5);
-
-      // Soft floor pool cone
-      const coneGrad = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 82);
-      coneGrad.addColorStop(0, `rgba(${lightColor}, ${glowAlpha})`);
-      coneGrad.addColorStop(1, `rgba(${lightColor}, 0)`);
-      ctx.fillStyle = coneGrad;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, 82, 0, Math.PI * 2);
-      ctx.fill();
+      const glowAlpha = 0.28 + 0.24 * Math.sin(t * beaconSpeed + i * 1.5);
+      const spriteKey = dangerHigh ? 'red' : dangerLow ? 'cyan' : allSafe ? 'emerald' : 'amber';
+      const beaconSprite = renderCache.glowSprites[spriteKey];
+      if (beaconSprite) {
+        ctx.globalAlpha = glowAlpha;
+        ctx.drawImage(beaconSprite, c.x - 92, c.y - 92, 184, 184);
+        ctx.globalAlpha = 1;
+      }
 
       // Beacon dome
       ctx.fillStyle = `rgb(${lightColor})`;
@@ -5581,7 +5897,17 @@
   }
 
   function renderProjectiles(ctx) {
+    const cyanGlow = renderCache.glowSprites.cyan;
+    const amberGlow = renderCache.glowSprites.amber;
     for (const proj of state.projectiles) {
+      const halo = proj.fromPlayer ? cyanGlow : amberGlow;
+      if (halo) {
+        ctx.globalAlpha = 0.42;
+        const rGlow = proj.radius * 3.1;
+        ctx.drawImage(halo, proj.x - rGlow, proj.y - rGlow, rGlow * 2, rGlow * 2);
+        ctx.globalAlpha = 1;
+      }
+
       ctx.fillStyle = proj.color;
       ctx.beginPath();
       ctx.arc(proj.x, proj.y, proj.radius, 0, Math.PI * 2);
@@ -5631,19 +5957,35 @@
     ctx.globalAlpha = 1;
   }
 
-  function renderLightingVignette(ctx) {
-    const grad = ctx.createRadialGradient(
-      LOGICAL_WIDTH / 2,
-      ARENA.y + ARENA.h / 2,
-      260,
-      LOGICAL_WIDTH / 2,
-      ARENA.y + ARENA.h / 2,
-      740
-    );
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(1, 'rgba(5, 7, 10, 0.48)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+  function renderLightingVignette(ctx, level) {
+    const t = state.timeElapsed;
+
+    // Warm industrial glow pools over molten grates & active chambers (fast cached glow sprites)
+    const amberGlow = renderCache.glowSprites.amber;
+    if (amberGlow && level) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      if (level.lavaGrates) {
+        ctx.globalAlpha = 0.14 + 0.05 * Math.sin(t * 3.4);
+        for (const gr of level.lavaGrates) {
+          const cx = gr.x + gr.w / 2;
+          const cy = gr.y + gr.h / 2;
+          const rw = Math.max(gr.w, 120) * 0.72;
+          const rh = Math.max(gr.h, 80) * 1.15;
+          ctx.drawImage(amberGlow, cx - rw, cy - rh, rw * 2, rh * 2);
+        }
+      }
+      ctx.globalAlpha = 0.12 + 0.04 * Math.sin(t * 2.2);
+      for (const ob of level.obstacles) {
+        if (!ob.isMainAutoclave) continue;
+        ctx.drawImage(amberGlow, ob.x - 36, ob.y - 36, ob.w + 72, ob.h + 72);
+      }
+      ctx.restore();
+    }
+
+    if (vignetteBuffer) {
+      ctx.drawImage(vignetteBuffer, ARENA.x, ARENA.y);
+    }
 
     // Low-Hull Survival Danger Vignette when player HP <= 30%
     if (state.gameState === GAME_STATES.PLAYING && state.player.hp <= 30) {
@@ -5673,11 +6015,8 @@
   }
 
   function renderHUD(ctx, level) {
-    // Top Steel Control Console Strip (70px height)
-    const hudGrad = ctx.createLinearGradient(0, 0, 0, 70);
-    hudGrad.addColorStop(0, '#0f141a');
-    hudGrad.addColorStop(1, '#141a22');
-    ctx.fillStyle = hudGrad;
+    // Top Steel Control Console Strip (70px height, cached gradient)
+    ctx.fillStyle = renderCache.hudTopGrad || '#11161d';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, 70);
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
@@ -6249,12 +6588,14 @@
   function drawHudPill(ctx, id, x, y, w, h, label, accent, onClick) {
     state.uiButtons.push({ id, x, y, w, h, onClick });
     const hovered = input.hoveredButtonId === id;
+    const anim = getButtonAnimState(id, hovered);
+    const dy = anim.press * 1.5 - anim.hover * 0.8;
 
     ctx.fillStyle = hovered ? '#283240' : '#192029';
-    ctx.strokeStyle = hovered ? accent : '#475569';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = anim.hover > 0.1 ? accent : '#475569';
+    ctx.lineWidth = 1.5 + anim.hover * 0.5;
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 4);
+    ctx.roundRect(x, y + dy, w, h, 4);
     ctx.fill();
     ctx.stroke();
 
@@ -6262,7 +6603,7 @@
     ctx.textBaseline = 'middle';
     ctx.fillStyle = hovered ? '#ffffff' : accent;
     ctx.font = 'bold 12px Consolas, monospace';
-    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.fillText(label, x + w / 2, y + dy + h / 2 + 1);
     ctx.textBaseline = 'alphabetic';
   }
 
@@ -6484,15 +6825,18 @@
   }
 
   function renderMenuSteam(ctx) {
+    const amber = renderCache.glowSprites.amber;
     for (const st of state.menuSteamPlumes) {
-      const alpha = clamp(st.life / st.maxLife, 0, 1) * 0.34;
-      const grad = ctx.createRadialGradient(st.x, st.y, 2, st.x, st.y, st.radius);
-      grad.addColorStop(0, `rgba(226, 232, 240, ${alpha})`);
-      grad.addColorStop(1, 'rgba(203, 213, 225, 0)');
-      ctx.fillStyle = grad;
+      const alpha = clamp(st.life / st.maxLife, 0, 1) * 0.28;
+      ctx.fillStyle = `rgba(226, 232, 240, ${alpha})`;
       ctx.beginPath();
       ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
       ctx.fill();
+      if (amber && st.y > 390) {
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.drawImage(amber, st.x - st.radius, st.y - st.radius, st.radius * 2, st.radius * 2);
+        ctx.globalAlpha = 1;
+      }
     }
   }
 
@@ -6622,35 +6966,58 @@
   function drawMenuActionButton(ctx, id, x, y, w, h, label, accent, sublabel, onClick) {
     state.uiButtons.push({ id, x, y, w, h, onClick });
     const hovered = input.hoveredButtonId === id;
+    const anim = getButtonAnimState(id, hovered);
+    const lift = anim.press * 2 - anim.hover * 2.2;
+    const bx = x;
+    const by = y + lift;
 
+    ctx.save();
+    if (anim.hover > 0.05) {
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 12 * anim.hover;
+    }
     ctx.fillStyle = hovered ? '#283240' : '#161c24';
-    ctx.strokeStyle = hovered ? accent : '#3b4758';
-    ctx.lineWidth = hovered ? 2.5 : 1.8;
+    ctx.strokeStyle = anim.hover > 0.12 ? accent : '#3b4758';
+    ctx.lineWidth = 1.8 + anim.hover * 0.9;
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 5);
+    ctx.roundRect(bx, by, w, h, 5);
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
 
-    // Left accent status bar
+    // Animated diagonal light sweep on hover
+    if (anim.hover > 0.08) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(bx, by, w, h, 5);
+      ctx.clip();
+      const sweepPos = ((state.timeElapsed * 220) % (w + 180)) - 90;
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.06 * anim.hover})`;
+      ctx.fillRect(bx + sweepPos, by, 54, h);
+      ctx.restore();
+    }
+
+    // Left accent status bar (widens slightly on hover)
     ctx.fillStyle = accent;
-    ctx.fillRect(x + 4, y + 6, 5, h - 12);
+    ctx.fillRect(bx + 4, by + 6, 5 + anim.hover * 2.5, h - 12);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = hovered ? '#ffffff' : '#f1f5f9';
     ctx.font = 'bold 18px Consolas, monospace';
-    ctx.fillText(label, x + 22, sublabel ? y + h * 0.42 : y + h / 2 + 1);
+    ctx.fillText(label, bx + 22 + anim.hover * 3, sublabel ? by + h * 0.42 : by + h / 2 + 1);
 
     if (sublabel) {
       ctx.fillStyle = hovered ? accent : '#94a3b8';
       ctx.font = '12px Consolas, monospace';
-      ctx.fillText(sublabel, x + 22, y + h * 0.72);
+      ctx.fillText(sublabel, bx + 22 + anim.hover * 3, by + h * 0.72);
     }
 
     ctx.textAlign = 'right';
     ctx.fillStyle = accent;
     ctx.font = 'bold 16px Consolas, monospace';
-    ctx.fillText(hovered ? '>>' : '>', x + w - 18, y + h / 2 + 1);
+    const pulseX = anim.hover * Math.sin(state.timeElapsed * 8) * 2.5;
+    ctx.fillText(hovered ? '>>' : '>', bx + w - 18 + pulseX, by + h / 2 + 1);
     ctx.textBaseline = 'alphabetic';
   }
 
@@ -6790,59 +7157,97 @@
   }
 
   function renderMenuInstructions(ctx) {
-    const panelW = 700;
-    const panelH = 474;
+    const panelW = 860;
+    const panelH = 496;
     const px = (LOGICAL_WIDTH - panelW) / 2;
-    const py = 166;
+    const py = 158;
 
     drawMenuConsoleFrame(ctx, px, py, panelW, panelH);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#22d3ee';
     ctx.font = 'bold 18px Consolas, monospace';
-    ctx.fillText('OPERATOR MANUAL // CONTAINMENT BRIEFING', LOGICAL_WIDTH / 2, py + 40);
+    ctx.fillText('OPERATOR MANUAL // COMPLETE CONTAINMENT BRIEFING', LOGICAL_WIDTH / 2, py + 34);
 
-    // Controls box
+    // Column 1: Rig & Mobile Touch Controls
+    const colW = (panelW - 72) / 2;
+    const c1X = px + 28;
+    const c2X = px + 44 + colW;
+    const row1Y = py + 52;
+    const row1H = 198;
+
     ctx.fillStyle = '#0c1015';
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(px + 34, py + 60, panelW - 68, 152, 5);
+    ctx.roundRect(c1X, row1Y, colW, row1H, 5);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#f2b705';
-    ctx.font = 'bold 13px Consolas, monospace';
-    ctx.fillText('RIG CONTROLS', px + 54, py + 84);
+    ctx.font = 'bold 12.5px Consolas, monospace';
+    ctx.fillText('1. RIG & MOBILE CONTROLS', c1X + 16, row1Y + 22);
 
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '13px Consolas, monospace';
-    ctx.fillText('WASD / ARROW KEYS   : Move worker smoothly around steel cover', px + 54, py + 110);
-    ctx.fillText('MOUSE + LEFT CLICK  : Aim & fire Cryo-Suppressor bolts (or press J)', px + 54, py + 134);
-    ctx.fillText('E / CLICK PROMPT    : Vent nearby Autoclave machinery (+Hull, -Heat)', px + 54, py + 158);
-    ctx.fillText('SPACE / RIGHT CLICK : Vent Dash  |  P/ESC: Pause  |  M: Mute SFX', px + 54, py + 182);
+    ctx.font = '11.5px Consolas, monospace';
+    ctx.fillText('WASD / Arrows  : Move worker around cover', c1X + 16, row1Y + 48);
+    ctx.fillText('Mouse + LMB/J  : Aim & fire Cryo-Suppressor', c1X + 16, row1Y + 70);
+    ctx.fillText('E / Click Badge: Turn Valve / Vent / Manifold', c1X + 16, row1Y + 92);
+    ctx.fillText('Space / RMB    : Vent Dash (short invuln)', c1X + 16, row1Y + 114);
+    ctx.fillText('P / Esc | R    : Pause / Quick Restart Level', c1X + 16, row1Y + 136);
+    ctx.fillText('M / [- or +]   : Mute Audio / Volume Control', c1X + 16, row1Y + 158);
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillText('Touchscreens   : Virtual Joystick + USE/DASH/FIRE', c1X + 16, row1Y + 180);
 
-    // Tactical guide box
+    // Column 2: Pressure, Trays & Conveyor Reversal Mechanic
     ctx.fillStyle = '#0c1015';
     ctx.strokeStyle = '#334155';
     ctx.beginPath();
-    ctx.roundRect(px + 34, py + 228, panelW - 68, 156, 5);
+    ctx.roundRect(c2X, row1Y, colW, row1H, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#34d399';
+    ctx.font = 'bold 12.5px Consolas, monospace';
+    ctx.fillText('2. PRESSURE, TRAYS & REVERSALS', c2X + 16, row1Y + 22);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11.5px Consolas, monospace';
+    ctx.fillText('• Hold SAFE Pressure to sterilize sealed trays:', c2X + 16, row1Y + 48);
+    ctx.fillStyle = '#34d399';
+    ctx.fillText('  S1: 20-85% | S2: 34-68% | S3: 40-64% (Strict 75s)', c2X + 16, row1Y + 70);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('• Valves [E] vent steam & relieve high pressure.', c2X + 16, row1Y + 92);
+    ctx.fillText('• Autoclaves [E] stabilize Low or Danger pressure.', c2X + 16, row1Y + 114);
+    ctx.fillText('• Central MANIFOLD [E] syncs multi-chamber pressure.', c2X + 16, row1Y + 136);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('• CONVEYOR REVERSAL: Every 3rd valve activation', c2X + 16, row1Y + 158);
+    ctx.fillText('  (3, 6, 9...) reverses adjacent lanes (warns on #2)!', c2X + 16, row1Y + 180);
+
+    // Bottom Full-Width Panel: Zones, Hazards & Survival
+    const row2Y = py + 262;
+    const row2H = 158;
+    ctx.fillStyle = '#0c1015';
+    ctx.strokeStyle = '#334155';
+    ctx.beginPath();
+    ctx.roundRect(c1X, row2Y, panelW - 56, row2H, 5);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#ff7b1c';
-    ctx.font = 'bold 13px Consolas, monospace';
-    ctx.fillText('SURVIVAL PROTOCOL', px + 54, py + 252);
+    ctx.font = 'bold 12.5px Consolas, monospace';
+    ctx.fillText('3. HAZARDS, SAFE QUENCH ZONES & PICKUPS', c1X + 16, row2Y + 22);
 
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = '13px Consolas, monospace';
-    ctx.fillText('• Keep Pressure in SAFE band (20-85% S1, 34-68% S2, 40-64% S3).', px + 54, py + 278);
-    ctx.fillText('• Turn Valves [E], Stabilize Autoclaves [E] & Equalize Manifold [E].', px + 54, py + 302);
-    ctx.fillText('• Avoid cracking Cooling Slag Crusts — stepping inside damages Hull!', px + 54, py + 326);
-    ctx.fillText('• Collect Cyan Cryo Cells & Gold Scrap; dodge vents & sweeper beams.', px + 54, py + 350);
+    ctx.font = '11.5px Consolas, monospace';
+    ctx.fillText('• SAFE QUENCH PADS (Cyan): Cool suit heat load rapidly (-26/s) and slowly repair Hull (+2.2 HP/s).', c1X + 16, row2Y + 48);
+    ctx.fillText('• DANGEROUS HOT GRATES (Orange): Disable passive radiator cooling and rapidly build nozzle heat.', c1X + 16, row2Y + 72);
+    ctx.fillText('• COOLING SLAG CRUSTS: Evacuate flashing amber/red fracture rings before breach; hits grant temp Shield.', c1X + 16, row2Y + 96);
+    ctx.fillText('• CONVEYOR BELTS & TRAYS: Moving trays carry & nudge the worker; avoid getting pinned into hazards.', c1X + 16, row2Y + 120);
+    ctx.fillText('• ENEMIES & PICKUPS: Blast bots for score; grab Cyan Cryo Cells (+20 HP / Overclock) & Gold Scrap.', c1X + 16, row2Y + 144);
 
-    drawModalButton(ctx, 'inst_back_btn', LOGICAL_WIDTH / 2 - 115, py + 402, 230, 46, 'BACK TO MENU', '#22d3ee', () => {
+    drawModalButton(ctx, 'inst_back_btn', LOGICAL_WIDTH / 2 - 115, py + 434, 230, 44, 'BACK TO MENU', '#22d3ee', () => {
       state.menuView = 'main';
       playSfx('ui');
     });
@@ -7013,20 +7418,29 @@
   function drawModalButton(ctx, id, x, y, w, h, label, accent, onClick) {
     state.uiButtons.push({ id, x, y, w, h, onClick });
     const hovered = input.hoveredButtonId === id;
+    const anim = getButtonAnimState(id, hovered);
+    const lift = anim.press * 2 - anim.hover * 2;
+    const by = y + lift;
 
+    ctx.save();
+    if (anim.hover > 0.05) {
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 10 * anim.hover;
+    }
     ctx.fillStyle = hovered ? accent : '#1f2937';
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 + anim.hover * 0.7;
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 4);
+    ctx.roundRect(x, by, w, h, 4);
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = hovered ? '#090c10' : '#f8fafc';
     ctx.font = 'bold 15px Consolas, monospace';
-    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.fillText(label, x + w / 2, by + h / 2 + 1);
     ctx.textBaseline = 'alphabetic';
   }
 

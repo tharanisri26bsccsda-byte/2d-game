@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0c0e" />
   <title>CRUCIBLE AUTOCLAVE — Industrial Survival</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -17,6 +18,21 @@
       <canvas id="gameCanvas" aria-label="Crucible Autoclave 2D Survival Game Canvas">
         Your browser does not support HTML5 Canvas.
       </canvas>
+    </div>
+
+    <!-- Responsive Mobile / Touch Controls (auto-activated on touchscreens) -->
+    <div class="touch-controls" id="touchControls" aria-hidden="true">
+      <div class="touch-pad-wrap">
+        <div class="touch-joystick" id="touchJoystick">
+          <div class="touch-joystick-ring"></div>
+          <div class="touch-joystick-knob" id="touchJoystickKnob"></div>
+        </div>
+      </div>
+      <div class="touch-actions">
+        <button type="button" class="touch-btn touch-btn-use" id="touchBtnUse">USE [E]</button>
+        <button type="button" class="touch-btn touch-btn-dash" id="touchBtnDash">DASH</button>
+        <button type="button" class="touch-btn touch-btn-fire" id="touchBtnFire">FIRE</button>
+      </div>
     </div>
   </main>
 
