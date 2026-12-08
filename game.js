@@ -87,60 +87,66 @@
     {
       id: 2,
       code: 'SECTOR 02',
-      name: 'PRESSURIZED MANIFOLD',
-      subtitle: 'Armored walkers & volatile canisters — sterilize 4 sealed trays',
-      duration: 55,
-      targetTrays: 4,
-      spawnIntervalStart: 1.35,
-      spawnIntervalEnd: 0.72,
-      maxEnemies: 18,
-      ventInterval: 5.0,
+      name: 'DUAL TARGET CHALLENGE',
+      subtitle: 'Split conveyor bays — balance 2 autoclaves, 6 valves & sterilize 2 trays',
+      dualTargets: true,
+      duration: 70,
+      targetTrays: 2,
+      safeBand: { low: 34, high: 68 },
+      pressureRate: 3.6,
+      slagInterval: 5.2,
+      maxSlagHazards: 4,
+      allowCriticalSlag: true,
+      spawnIntervalStart: 1.85,
+      spawnIntervalEnd: 0.95,
+      maxEnemies: 14,
+      ventInterval: 5.5,
       ventBatchCount: 3,
-      pickupInterval: 6.8,
+      pickupInterval: 6.4,
       sweepers: [
         {
           cx: LOGICAL_WIDTH / 2,
           cy: ARENA.y + ARENA.h / 2,
-          length: 255,
+          length: 175,
           angle: 0,
-          speed: 0.58,
+          speed: 0.55,
           blades: 2,
           warnTime: 2.0,
-          activeTime: 5.5,
-          restTime: 3.0
+          activeTime: 5.2,
+          restTime: 3.2
         }
       ],
       enemyWeights: {
-        skitter: 0.45,
+        skitter: 0.48,
         armored: 0.28,
-        canister: 0.19,
+        canister: 0.16,
         mortar: 0.08
       },
       palette: {
-        floorBase: '#1a1a1f',
-        floorPlate: '#22232a',
-        floorSeam: '#111115',
+        floorBase: '#1a1b21',
+        floorPlate: '#22252e',
+        floorSeam: '#111217',
         accentGlow: '#ff5514',
         moltenTrim: '#f28705'
       },
       obstacles: [
-        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true },
-        { x: 210, y: 324, w: 72, h: 96, label: 'VLV-W' },
-        { x: 998, y: 324, w: 72, h: 96, label: 'VLV-E' }
+        { x: 310, y: 294, w: 144, h: 136, label: 'AC-WEST', isMainAutoclave: true, targetIndex: 0 },
+        { x: 826, y: 294, w: 144, h: 136, label: 'AC-EAST', isMainAutoclave: true, targetIndex: 1 },
+        { x: 604, y: 326, w: 72, h: 82, label: 'MANIFOLD', isManifold: true }
       ],
       lavaGrates: [
-        { x: 356, y: 164, w: 140, h: 60 },
-        { x: 784, y: 164, w: 140, h: 60 },
-        { x: 356, y: 520, w: 140, h: 60 },
-        { x: 784, y: 520, w: 140, h: 60 }
+        { x: 240, y: 192, w: 160, h: 44 },
+        { x: 880, y: 192, w: 160, h: 44 },
+        { x: 240, y: 498, w: 160, h: 44 },
+        { x: 880, y: 498, w: 160, h: 44 }
       ],
       conveyors: [
-        { id: 'S2-CONV-W', x: 108, y: 168, w: 48, h: 408, dirX: 0, dirY: 1, speed: 48, lanes: 2, spawnInterval: 3.0 },
-        { id: 'S2-CONV-E', x: 1124, y: 168, w: 48, h: 408, dirX: 0, dirY: -1, speed: 48, lanes: 2, spawnInterval: 3.0 }
+        { id: 'S2-CONV-N', x: 110, y: 106, w: 1060, h: 44, dirX: 1, dirY: 0, speed: 56, lanes: 2, spawnInterval: 2.5 },
+        { id: 'S2-CONV-S', x: 110, y: 596, w: 1060, h: 44, dirX: -1, dirY: 0, speed: 56, lanes: 2, spawnInterval: 2.5 }
       ],
       coolingPlatforms: [
-        { x: 572, y: 136, w: 136, h: 86, label: 'SLAG-N' },
-        { x: 572, y: 522, w: 136, h: 86, label: 'SLAG-S' }
+        { x: 586, y: 182, w: 108, h: 62, label: 'QUENCH-N' },
+        { x: 586, y: 476, w: 108, h: 62, label: 'QUENCH-S' }
       ]
     },
     {
@@ -281,14 +287,22 @@
       valves: [],
       conveyors: [],
       beltTrays: [],
+      autoclaves: [],
+      manifoldSyncTimer: 0,
       mainAutoclave: {
+        id: 0,
+        label: 'MAIN-AC',
+        machineIndex: 0,
         pressure: 48,
         displayPressure: 48,
         doorOpen: 0,
         ventTimer: 0,
         surgeFlash: 0,
         traysSterilized: 0,
-        trayProgress: 0
+        trayProgress: 0,
+        trayCompleted: false,
+        activeTray: null,
+        driftBias: 0
       },
       traySystem: {
         activeTray: null,
@@ -837,32 +851,76 @@
       ...ob,
       index: idx,
       cooldown: 0,
-      maxCooldown: ob.isMainAutoclave ? 8 : 12,
+      maxCooldown: ob.isMainAutoclave ? 8 : ob.isManifold ? 9 : 12,
       activeFlash: 0
     }));
     initConveyorsForLevel(level);
-    const baseValves = [
-      { id: 'V-1', label: 'VALVE W', x: 508, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
-      { id: 'V-2', label: 'VALVE E', x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 }
-    ];
-    if (!level.simpleValves) {
-      baseValves.push(
-        { id: 'V-3', label: 'VALVE N', x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
-        { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
-      );
+    state.manifoldSyncTimer = 0;
+
+    if (level.dualTargets) {
+      state.valves = [
+        { id: 'V-1', label: 'W-VALVE 1', targetIndex: 0, x: 256, y: 400, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: -1, dirY: 0 },
+        { id: 'V-2', label: 'W-VALVE 2', targetIndex: 0, x: 382, y: 254, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: 0, dirY: -1 },
+        { id: 'V-3', label: 'W-VALVE 3', targetIndex: 0, x: 508, y: 400, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: 1, dirY: 0 },
+        { id: 'V-4', label: 'E-VALVE 1', targetIndex: 1, x: 772, y: 400, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: -1, dirY: 0 },
+        { id: 'V-5', label: 'E-VALVE 2', targetIndex: 1, x: 898, y: 254, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: 0, dirY: -1 },
+        { id: 'V-6', label: 'E-VALVE 3', targetIndex: 1, x: 1024, y: 400, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 8, flash: 0, dirX: 1, dirY: 0 }
+      ];
+    } else {
+      const baseValves = [
+        { id: 'V-1', label: 'VALVE W', targetIndex: 0, x: 508, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
+        { id: 'V-2', label: 'VALVE E', targetIndex: 0, x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 }
+      ];
+      if (!level.simpleValves) {
+        baseValves.push(
+          { id: 'V-3', label: 'VALVE N', targetIndex: 0, x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
+          { id: 'V-4', label: 'VALVE S', targetIndex: 0, x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
+        );
+      }
+      state.valves = baseValves;
     }
-    state.valves = baseValves;
-    state.mainAutoclave = {
+
+    const acMachines = state.machinery.filter((m) => m.isMainAutoclave);
+    const trayDuration = level.isTutorial ? 5.5 : level.dualTargets ? 6.5 : 6.0;
+    state.autoclaves = acMachines.map((m, idx) => {
+      const startPressure = level.dualTargets ? (idx === 0 ? 54 : 31) : 48;
+      return {
+        id: idx,
+        label: m.label,
+        machineIndex: m.index,
+        pressure: startPressure,
+        displayPressure: startPressure,
+        doorOpen: 0,
+        ventTimer: 0,
+        surgeFlash: 0,
+        traysSterilized: 0,
+        trayProgress: 0,
+        trayCompleted: false,
+        driftBias: level.dualTargets ? (idx === 0 ? 0.55 : -0.35) : 0,
+        activeTray: level.dualTargets ? createSealedTray(idx + 1, trayDuration, m) : null
+      };
+    });
+    state.mainAutoclave = state.autoclaves[0] || {
+      id: 0,
+      label: 'MAIN-AC',
+      machineIndex: 0,
       pressure: 48,
       displayPressure: 48,
       doorOpen: 0,
       ventTimer: 0,
       surgeFlash: 0,
       traysSterilized: 0,
-      trayProgress: 0
+      trayProgress: 0,
+      trayCompleted: false,
+      driftBias: 0,
+      activeTray: null
     };
+    const firstAcMachine = acMachines[0] || null;
+    if (!level.dualTargets && state.autoclaves[0]) {
+      state.autoclaves[0].activeTray = createSealedTray(1, trayDuration, firstAcMachine);
+    }
     state.traySystem = {
-      activeTray: createSealedTray(1, level.isTutorial ? 5.5 : 6.0),
+      activeTray: state.autoclaves[0] ? state.autoclaves[0].activeTray : createSealedTray(1, trayDuration, firstAcMachine),
       exitingTrays: [],
       completedCount: 0,
       failedCount: 0,
@@ -921,13 +979,15 @@
 
   function findSafePlayerSpawn(level) {
     const candidates = [
+      { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h - 92 },
       { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h - 78 },
       { x: LOGICAL_WIDTH / 2, y: ARENA.y + 78 },
       { x: ARENA.x + 90, y: ARENA.y + ARENA.h / 2 }
     ];
     for (const c of candidates) {
       const blocked = level.obstacles.some((ob) => circleVsRect(c.x, c.y, 26, ob));
-      if (!blocked) return c;
+      const onConveyor = (level.conveyors || []).some((cv) => circleVsRect(c.x, c.y, 22, cv));
+      if (!blocked && !onConveyor) return c;
     }
     return { x: ARENA.x + 80, y: ARENA.y + ARENA.h - 80 };
   }
@@ -1229,13 +1289,17 @@
   }
 
   function updateMachinery(dt, level) {
+    if (state.manifoldSyncTimer > 0) {
+      state.manifoldSyncTimer = Math.max(0, state.manifoldSyncTimer - dt);
+    }
+
     for (const m of state.machinery) {
       if (m.cooldown > 0) m.cooldown = Math.max(0, m.cooldown - dt);
       if (m.activeFlash > 0) m.activeFlash = Math.max(0, m.activeFlash - dt * 2.2);
     }
 
-    // Update interactive steam valves around the autoclave
-    let openValveCount = 0;
+    // Update interactive steam valves around each autoclave target
+    const openCounts = [0, 0];
     for (const v of state.valves) {
       if (v.cooldown > 0) v.cooldown = Math.max(0, v.cooldown - dt);
       if (v.flash > 0) v.flash = Math.max(0, v.flash - dt * 2.4);
@@ -1248,7 +1312,8 @@
 
       if (v.openTimer > 0) {
         v.openTimer = Math.max(0, v.openTimer - dt);
-        openValveCount += 1;
+        const tIdx = v.targetIndex || 0;
+        openCounts[tIdx] = (openCounts[tIdx] || 0) + 1;
         // Continuous steam release particles while valve is open
         if (Math.random() < dt * 26) {
           const sx = v.x + v.dirX * 10 + (Math.random() - 0.5) * 8;
@@ -1263,10 +1328,16 @@
       }
     }
 
-    // Simulate central Main Molten-Slag Autoclave chamber (connected to open steam valves & tray sterilization)
-    const ac = state.mainAutoclave;
-    const mainMachine = state.machinery.find((m) => m.isMainAutoclave);
-    if (ac && mainMachine) {
+    // Simulate all target autoclaves (1 in Sectors 1 & 3, 2 split targets in Sector 2)
+    const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
+    const avgPressure =
+      acList.length > 1 ? acList.reduce((acc, item) => acc + item.pressure, 0) / acList.length : acList[0].pressure;
+
+    for (let idx = 0; idx < acList.length; idx++) {
+      const ac = acList[idx];
+      const mainMachine = state.machinery[ac.machineIndex] || state.machinery.find((m) => m.isMainAutoclave);
+      if (!ac || !mainMachine) continue;
+
       if (ac.surgeFlash > 0) ac.surgeFlash = Math.max(0, ac.surgeFlash - dt * 2.0);
       ac.displayPressure = lerp(ac.displayPressure, ac.pressure, Math.min(1, dt * 8));
 
@@ -1295,9 +1366,17 @@
         }
       } else {
         ac.doorOpen = lerp(ac.doorOpen, 0, Math.min(1, dt * 6));
-        // Balanced pressure curve: rises gently, open valves relieve pressure smoothly
-        const baseRate = level.pressureRate !== undefined ? level.pressureRate : (3.2 + level.id * 0.7);
-        const effectiveRate = Math.max(-2.8, baseRate - openValveCount * 2.8);
+        const openForThis = openCounts[idx] || 0;
+        let baseRate = (level.pressureRate !== undefined ? level.pressureRate : (3.2 + level.id * 0.7)) + (ac.driftBias || 0);
+        // Remaining target faces extra thermal pressure once its partner completes sterilization
+        if (level.dualTargets && state.traySystem.completedCount === 1 && !ac.trayCompleted) {
+          baseRate += 1.1;
+        }
+        if (state.manifoldSyncTimer > 0) {
+          baseRate *= 0.45;
+          ac.pressure = lerp(ac.pressure, avgPressure, Math.min(1, dt * 1.8));
+        }
+        const effectiveRate = Math.max(-2.8, baseRate - openForThis * 2.8);
         ac.pressure = clamp(ac.pressure + effectiveRate * dt, 0, 100);
 
         if (ac.pressure >= 100) {
@@ -1305,9 +1384,10 @@
         }
       }
 
-      // Update moving Sealed Industrial Trays through the autoclave sterilization process
-      updateTraySystem(dt, level, mainMachine, ac);
+      updateTrayForAutoclave(dt, level, mainMachine, ac);
     }
+
+    updateTraySystemGlobal(dt, level);
 
     if (input.interactBuffered) {
       input.interactBuffered = false;
@@ -1323,13 +1403,20 @@
     }
   }
 
-  function createSealedTray(trayNum, duration) {
+  function createSealedTray(trayNum, duration, machine) {
+    const cx = machine ? machine.x + machine.w / 2 : 640;
+    const cy = machine ? machine.y + machine.h / 2 : ARENA.y + ARENA.h / 2;
+    const startX = machine ? machine.x - 106 : 462;
+    const exitEndX = machine ? machine.x + machine.w + 116 : 828;
     return {
       number: trayNum,
+      targetId: machine ? (machine.targetIndex || 0) : 0,
       stage: 'ENTERING',
       status: 'ENTERING',
-      x: 462,
-      y: ARENA.y + ARENA.h / 2,
+      x: startX,
+      y: cy,
+      centerX: cx,
+      exitEndX,
       elapsed: 0,
       requiredDuration: duration || 6.0,
       outOfBandTimer: 0,
@@ -1339,28 +1426,30 @@
     };
   }
 
-  function updateTraySystem(dt, level, mainMachine, ac) {
+  function updateTraySystemGlobal(dt, level) {
     const ts = state.traySystem;
     if (!ts) return;
-    const targetTrays = level.targetTrays || 3;
-    const centerX = mainMachine.x + mainMachine.w / 2;
-    const centerY = mainMachine.y + mainMachine.h / 2;
 
-    // Update exiting trays (moving out right discharge rail with success/failure animation)
+    // Update exiting trays along their respective discharge rails
     for (let i = ts.exitingTrays.length - 1; i >= 0; i--) {
       const et = ts.exitingTrays[i];
       et.x += 135 * dt;
       if (et.flash > 0) et.flash = Math.max(0, et.flash - dt * 1.8);
       if (et.stampScale < 1) et.stampScale = Math.min(1, et.stampScale + dt * 5);
-      if (et.x > 795) {
+      const limitX = et.exitEndX || 828;
+      if (et.x > limitX - 33) {
         et.alpha = Math.max(0, et.alpha - dt * 2.5);
       }
-      if (et.alpha <= 0 || et.x > 828) {
+      if (et.alpha <= 0 || et.x > limitX) {
         ts.exitingTrays.splice(i, 1);
       }
     }
 
-    // Handle sector completion celebration delay so player sees final tray animate out
+    // Sync activeTray summary pointer for legacy/HUD helpers
+    const firstActive = state.autoclaves.find((a) => a.activeTray);
+    ts.activeTray = firstActive ? firstActive.activeTray : null;
+
+    // Handle sector completion celebration delay
     if (ts.completionDelayTimer > 0) {
       ts.completionDelayTimer -= dt;
       if (ts.completionDelayTimer <= 0) {
@@ -1373,10 +1462,17 @@
           setGameState(GAME_STATES.LEVEL_COMPLETE);
         }
       }
-      return;
     }
+  }
 
-    const tray = ts.activeTray;
+  function updateTrayForAutoclave(dt, level, mainMachine, ac) {
+    const ts = state.traySystem;
+    if (!ts || ac.trayCompleted) return;
+    const targetTrays = level.targetTrays || 3;
+    const centerX = mainMachine.x + mainMachine.w / 2;
+    const centerY = mainMachine.y + mainMachine.h / 2;
+
+    const tray = ac.activeTray;
     if (!tray) return;
 
     if (tray.flash > 0) tray.flash = Math.max(0, tray.flash - dt * 2.4);
@@ -1399,13 +1495,11 @@
       tray.status = 'STERILIZING';
       tray.outOfBandTimer = Math.max(0, tray.outOfBandTimer - dt * 1.4);
       tray.elapsed += dt;
-      // In Guided Starter, hold final sterilization completion until Step 5 (Slag Hazard tutorial) triggers
       if (level.isTutorial && state.tutorial && state.tutorial.active && !state.tutorial.skipped && state.tutorial.step < 5) {
         tray.elapsed = Math.min(tray.elapsed, tray.requiredDuration * 0.72);
       }
       ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
 
-      // Continuous sterilization steam wisps from top autoclave exhaust stacks
       if (Math.random() < dt * 10) {
         spawnSmokePuff(
           mainMachine.x + (Math.random() < 0.5 ? 36 : mainMachine.w - 36),
@@ -1420,7 +1514,6 @@
       }
 
       if (tray.elapsed >= tray.requiredDuration) {
-        // Successful Sterilization!
         tray.status = 'STERILIZED';
         tray.stage = 'EXITING';
         tray.flash = 1.0;
@@ -1428,8 +1521,8 @@
 
         ts.completedCount += 1;
         state.totalTraysCompleted += 1;
-        ac.traysSterilized = ts.completedCount;
-        ac.trayProgress = 0;
+        ac.traysSterilized += 1;
+        ac.trayProgress = level.dualTargets ? 1 : 0;
         ac.ventTimer = Math.max(ac.ventTimer, 1.35);
 
         state.score += 250;
@@ -1447,20 +1540,24 @@
         ts.exitingTrays.push(tray);
 
         if (ts.completedCount >= targetTrays) {
-          ts.activeTray = null;
+          ac.activeTray = null;
+          ac.trayCompleted = true;
           ts.completionDelayTimer = 0.95;
+        } else if (level.dualTargets) {
+          // Dual target challenge: this autoclave's single target tray is finished; keep partner active
+          ac.activeTray = null;
+          ac.trayCompleted = true;
         } else {
-          ts.activeTray = createSealedTray(ts.completedCount + 1, tray.requiredDuration);
+          ac.activeTray = createSealedTray(ts.completedCount + 1, tray.requiredDuration, mainMachine);
         }
       }
     } else {
-      // Pressure outside SAFE band: Unstable -> Failure if not restored within 1.15s
+      const graceTime = level.dualTargets ? 1.45 : 1.15;
       tray.status = 'UNSTABLE';
       tray.outOfBandTimer += dt;
       ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
 
-      if (tray.outOfBandTimer >= 1.15) {
-        // Failure feedback: tray spoiled, progress reset, failed tray ejected
+      if (tray.outOfBandTimer >= graceTime) {
         tray.status = 'FAILED';
         tray.stage = 'EXITING';
         tray.flash = 1.0;
@@ -1480,7 +1577,7 @@
         );
 
         ts.exitingTrays.push(tray);
-        ts.activeTray = createSealedTray(tray.number, tray.requiredDuration);
+        ac.activeTray = createSealedTray(tray.number, tray.requiredDuration, mainMachine);
       }
     }
   }
@@ -1514,9 +1611,18 @@
     state.valvesActivated += 1;
     state.score += 120;
 
-    // Directly relieve Main Autoclave pressure and cool worker nozzle
-    if (state.mainAutoclave) {
-      state.mainAutoclave.pressure = Math.max(5, state.mainAutoclave.pressure - 15);
+    // Directly relieve linked target autoclave pressure & trigger header backpressure on partner
+    const tIdx = valve.targetIndex || 0;
+    const targetAc = (state.autoclaves && state.autoclaves[tIdx]) || state.mainAutoclave;
+    if (targetAc) {
+      targetAc.pressure = Math.max(5, targetAc.pressure - 15);
+    }
+    if (state.autoclaves && state.autoclaves.length > 1 && state.manifoldSyncTimer <= 0) {
+      for (let i = 0; i < state.autoclaves.length; i++) {
+        if (i !== tIdx) {
+          state.autoclaves[i].pressure = Math.min(96, state.autoclaves[i].pressure + 6);
+        }
+      }
     }
     p.workTimer = 0.38;
     p.heat = Math.max(0, p.heat - 25);
@@ -1529,7 +1635,8 @@
     addCameraShake(3.5);
     spawnShockwave(valve.x, valve.y, 72, '#22d3ee');
     spawnBurst(valve.x, valve.y, 12, '#a5f3fc', 145);
-    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN! -15% PRESS`, '#22d3ee');
+    const labelSuffix = state.autoclaves.length > 1 && state.manifoldSyncTimer <= 0 ? ' (-15% / +6% LINK)' : ' -15% PRESS';
+    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN!${labelSuffix}`, '#22d3ee');
   }
 
   function triggerAutoclaveOverpressure(machine, ac) {
@@ -1581,23 +1688,47 @@
     const cx = machine.x + machine.w / 2;
     const cy = machine.y + machine.h / 2;
 
+    if (machine.isManifold) {
+      const band = getPressureBand(getCurrentLevelConfig());
+      const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
+      const avg = acList.reduce((acc, item) => acc + item.pressure, 0) / Math.max(1, acList.length);
+      const targetAvg = clamp(avg, band.low + 5, band.high - 5);
+      for (const a of acList) {
+        a.pressure = targetAvg;
+        a.ventTimer = Math.max(a.ventTimer, 0.85);
+      }
+      state.manifoldSyncTimer = 4.0;
+      p.workTimer = 0.45;
+      p.heat = 0;
+      p.overheated = false;
+      p.overheatTimer = 0;
+      p.hp = Math.min(p.maxHp, p.hp + 10);
+      state.score += 220;
+      playSfx('vent');
+      addCameraShake(4.5);
+      spawnShockwave(cx, cy, 150, '#22d3ee');
+      spawnBurst(cx, cy, 18, '#67e8f9', 180);
+      spawnFloatingText(cx, machine.y - 22, `MANIFOLD SYNCED (${Math.round(targetAvg)}%) +4s LOCK`, '#22d3ee');
+      return;
+    }
+
     if (machine.isMainAutoclave) {
-      const ac = state.mainAutoclave;
+      const ac = (state.autoclaves && state.autoclaves[machine.targetIndex || 0]) || state.mainAutoclave;
       const band = getPressureBand(getCurrentLevelConfig());
       const isLow = ac.pressure < band.low;
 
       if (isLow) {
-        ac.pressure = Math.min(62, ac.pressure + 26);
+        ac.pressure = clamp(ac.pressure + 26, band.low + 4, band.high - 4);
         p.workTimer = 0.45;
         state.score += 180;
         playSfx('vent');
         addCameraShake(4);
         spawnShockwave(cx, cy, 130, '#f59e0b');
         spawnBurst(cx, cy, 16, '#fbbf24', 170);
-        spawnFloatingText(cx, machine.y - 22, 'CHAMBER PRESSURIZED! +26%', '#fbbf24');
+        spawnFloatingText(cx, machine.y - 22, `${machine.label} PRESSURIZED! +26%`, '#fbbf24');
       } else {
-        ac.pressure = Math.max(38, ac.pressure - 34);
-        ac.ventTimer = 2.0;
+        ac.pressure = clamp(ac.pressure - 28, band.low + 4, band.high - 6);
+        ac.ventTimer = 1.65;
 
         p.workTimer = 0.48;
         p.heat = 0;
@@ -1610,7 +1741,7 @@
         addCameraShake(6);
         spawnShockwave(cx, cy, 155, '#22d3ee');
         spawnBurst(cx, cy, 20, '#67e8f9', 200);
-        spawnFloatingText(cx, machine.y - 22, 'PRESSURE BALANCED! +12 HULL', '#22d3ee');
+        spawnFloatingText(cx, machine.y - 22, `${machine.label} BALANCED! +12 HULL`, '#22d3ee');
 
         for (const e of state.enemies) {
           const dist = Math.hypot(e.x - cx, e.y - cy);
@@ -3263,16 +3394,17 @@
     }
 
     // 3. Wall-Mounted Pressure Gauges (3-zone arcs + animated pressure needle)
-    const acPressure = state.mainAutoclave ? state.mainAutoclave.displayPressure : 48;
-    const pZone = getPressureZone(state.mainAutoclave ? state.mainAutoclave.pressure : 48);
+    const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
+    const leftAc = acList[0];
+    const rightAc = acList[acList.length - 1];
     const gaugeCoords = [
-      { x: ARENA.x + 180, y: ARENA.y - 6 },
-      { x: ARENA.x + ARENA.w - 180, y: ARENA.y - 6 },
-      { x: ARENA.x - 6, y: ARENA.y + 180 },
-      { x: ARENA.x + ARENA.w + 6, y: ARENA.y + 180 }
+      { x: ARENA.x + 180, y: ARENA.y - 6, ac: leftAc },
+      { x: ARENA.x + ARENA.w - 180, y: ARENA.y - 6, ac: rightAc },
+      { x: ARENA.x - 6, y: ARENA.y + 180, ac: leftAc },
+      { x: ARENA.x + ARENA.w + 6, y: ARENA.y + 180, ac: rightAc }
     ];
     for (const g of gaugeCoords) {
-      drawCircularPressureGauge(ctx, g.x, g.y, 11, acPressure, g.x);
+      drawCircularPressureGauge(ctx, g.x, g.y, 11, g.ac ? g.ac.displayPressure : 48, g.x);
     }
 
     // 4. Corner Warning Lights & Light Cones (react to 3-zone pressure + cycle end)
@@ -3282,11 +3414,13 @@
       { x: ARENA.x + 6, y: ARENA.y + ARENA.h - 6 },
       { x: ARENA.x + ARENA.w - 6, y: ARENA.y + ARENA.h - 6 }
     ];
-    const dangerHigh = pZone === 'DANGER';
-    const dangerLow = (state.mainAutoclave ? state.mainAutoclave.pressure : 48) < 20;
+    const zones = acList.map((a) => getPressureZone(a ? a.pressure : 48, level));
+    const dangerHigh = zones.includes('DANGER');
+    const dangerLow = zones.includes('LOW');
+    const allSafe = zones.every((z) => z === 'SAFE');
     const alertFast = dangerHigh || state.levelTimeRemaining <= 10;
     const beaconSpeed = alertFast ? 8.5 : dangerLow ? 4.8 : 2.2;
-    const lightColor = dangerHigh ? '255, 42, 58' : dangerLow ? '56, 189, 248' : pZone === 'SAFE' ? '16, 185, 129' : '245, 158, 11';
+    const lightColor = dangerHigh ? '255, 42, 58' : dangerLow ? '56, 189, 248' : allSafe ? '16, 185, 129' : '245, 158, 11';
 
     for (let i = 0; i < corners.length; i++) {
       const c = corners[i];
@@ -3638,6 +3772,76 @@
         continue;
       }
 
+      if (ob.isManifold) {
+        // Cross-Manifold Pressure Equalizer linking West & East autoclave targets
+        const synced = state.manifoldSyncTimer > 0;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+        ctx.fillRect(ob.x + 6, ob.y + 7, ob.w, ob.h);
+
+        // Horizontal pressure conduit pipes connecting West & East chambers
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.moveTo(ob.x - 18, cy);
+        ctx.lineTo(ob.x + ob.w + 18, cy);
+        ctx.stroke();
+        ctx.strokeStyle = synced ? 'rgba(34, 211, 238, 0.85)' : 'rgba(245, 158, 11, 0.45)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        const mGrad = ctx.createLinearGradient(ob.x, ob.y, ob.x + ob.w, ob.y + ob.h);
+        mGrad.addColorStop(0, '#334155');
+        mGrad.addColorStop(1, '#111827');
+        ctx.fillStyle = mGrad;
+        ctx.fillRect(ob.x, ob.y, ob.w, ob.h);
+
+        ctx.strokeStyle = synced ? '#22d3ee' : isNearest ? '#facc15' : '#64748b';
+        ctx.lineWidth = synced || isNearest ? 2.8 : 2;
+        ctx.strokeRect(ob.x, ob.y, ob.w, ob.h);
+
+        // Twin balance gauge bars showing West vs East pressure delta
+        const ac0 = state.autoclaves[0] ? state.autoclaves[0].displayPressure / 100 : 0.5;
+        const ac1 = state.autoclaves[1] ? state.autoclaves[1].displayPressure / 100 : 0.5;
+        ctx.fillStyle = '#090c10';
+        ctx.fillRect(ob.x + 12, ob.y + 18, 18, 36);
+        ctx.fillRect(ob.x + 42, ob.y + 18, 18, 36);
+        ctx.fillStyle = synced ? '#22d3ee' : '#f59e0b';
+        ctx.fillRect(ob.x + 14, ob.y + 52 - 32 * ac0, 14, 32 * ac0);
+        ctx.fillRect(ob.x + 44, ob.y + 52 - 32 * ac1, 14, 32 * ac1);
+
+        ctx.fillStyle = synced ? '#67e8f9' : 'rgba(241, 245, 249, 0.85)';
+        ctx.font = 'bold 9.5px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(synced ? `SYNC ${state.manifoldSyncTimer.toFixed(1)}s` : 'MANIFOLD', cx, ob.y + ob.h - 11);
+        ctx.textBaseline = 'alphabetic';
+
+        if (isNearest) {
+          const badgeW = isReady ? 148 : 104;
+          const badgeH = 22;
+          const bx = cx - badgeW / 2;
+          const by = ob.y - 28;
+          const label = isReady ? '[E] EQUALIZE SYNC' : `SYNC ${Math.ceil(ob.cooldown)}s`;
+          const accent = isReady ? '#22d3ee' : '#94a3b8';
+          state.uiButtons.push({ id: `machinery_btn_${ob.index}`, x: bx, y: by, w: badgeW, h: badgeH, onClick: () => interactWithMachinery(ob) });
+          const hovered = input.hoveredButtonId === `machinery_btn_${ob.index}`;
+          ctx.fillStyle = hovered ? '#1e293b' : 'rgba(9, 12, 16, 0.94)';
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, badgeW, badgeH, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = accent;
+          ctx.font = 'bold 11px Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, cx, by + badgeH / 2 + 0.5);
+          ctx.textBaseline = 'alphabetic';
+        }
+        continue;
+      }
+
       // Drop shadow
       ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
       ctx.fillRect(ob.x + 6, ob.y + 7, ob.w, ob.h);
@@ -3740,7 +3944,7 @@
 
   function renderMainAutoclave(ctx, ob, isNearest, isReady) {
     const t = state.timeElapsed;
-    const ac = state.mainAutoclave;
+    const ac = (state.autoclaves && state.autoclaves[ob.targetIndex || 0]) || state.mainAutoclave;
     const level = getCurrentLevelConfig();
     const band = getPressureBand(level);
     const pressureRatio = clamp(ac.pressure / 100, 0, 1);
@@ -4006,6 +4210,16 @@
       ctx.fillText(label, cx, by + badgeH / 2 + 0.5);
       ctx.textBaseline = 'alphabetic';
     }
+
+    // Chamber unit stencil nameplate (AC-WEST / AC-EAST / MAIN-AC / DONE badge)
+    if (level.dualTargets || ac.trayCompleted) {
+      ctx.fillStyle = ac.trayCompleted ? '#6ee7b7' : '#cbd5e1';
+      ctx.font = 'bold 9.5px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(ac.trayCompleted ? `${ob.label} [OK]` : ob.label, cx, y + 14);
+      ctx.textBaseline = 'alphabetic';
+    }
   }
 
   function renderForegroundParallax(ctx, parallax) {
@@ -4249,17 +4463,17 @@
     const t = state.timeElapsed;
     const p = state.player;
     const nearestValve = state.gameState === GAME_STATES.PLAYING ? findNearestInteractableValve(p.x, p.y) : null;
-    const centerX = LOGICAL_WIDTH / 2;
-    const centerY = ARENA.y + ARENA.h / 2;
+    const acMachines = state.machinery.filter((m) => m.isMainAutoclave);
 
     for (const v of state.valves) {
       const isOpen = v.openTimer > 0;
       const isReady = v.cooldown <= 0;
       const isNearest = nearestValve && nearestValve.id === v.id;
+      const targetMachine = acMachines.find((m) => (m.targetIndex || 0) === (v.targetIndex || 0)) || acMachines[0];
 
-      // Steel feeder pipe linking valve directly to the central Main Autoclave
-      const tx = v.dirX !== 0 ? (v.dirX < 0 ? 568 : 712) : v.x;
-      const ty = v.dirY !== 0 ? (v.dirY < 0 ? 304 : 440) : v.y;
+      // Steel feeder pipe linking valve directly to its assigned Autoclave Target
+      const tx = targetMachine ? (v.dirX !== 0 ? (v.dirX < 0 ? targetMachine.x : targetMachine.x + targetMachine.w) : v.x) : v.x;
+      const ty = targetMachine ? (v.dirY !== 0 ? (v.dirY < 0 ? targetMachine.y : targetMachine.y + targetMachine.h) : v.y) : v.y;
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 10;
       ctx.beginPath();
@@ -4370,31 +4584,41 @@
   function renderSealedTrays(ctx) {
     const ts = state.traySystem;
     if (!ts) return;
-    const cy = ARENA.y + ARENA.h / 2;
+    const acMachines = state.machinery.filter((m) => m.isMainAutoclave);
 
-    // Intake & Discharge Steel Tray Conveyor Rails flanking the Main Autoclave
-    ctx.fillStyle = '#151a22';
-    ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(450, cy - 14, 118, 28);
-    ctx.strokeRect(450, cy - 14, 118, 28);
-    ctx.fillRect(712, cy - 14, 118, 28);
-    ctx.strokeRect(712, cy - 14, 118, 28);
+    for (const m of acMachines) {
+      const cy = m.y + m.h / 2;
+      const inX = m.x - 118;
+      const outX = m.x + m.w;
 
-    // Rail direction arrows
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
-    ctx.lineWidth = 1.8;
-    for (const rx of [474, 506, 538, 740, 772, 804]) {
-      ctx.beginPath();
-      ctx.moveTo(rx - 5, cy - 6);
-      ctx.lineTo(rx + 5, cy);
-      ctx.lineTo(rx - 5, cy + 6);
-      ctx.stroke();
+      // Intake & Discharge Steel Tray Conveyor Rails flanking this Autoclave
+      ctx.fillStyle = '#151a22';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(inX, cy - 14, 118, 28);
+      ctx.strokeRect(inX, cy - 14, 118, 28);
+      ctx.fillRect(outX, cy - 14, 118, 28);
+      ctx.strokeRect(outX, cy - 14, 118, 28);
+
+      // Rail direction arrows
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.lineWidth = 1.8;
+      for (const offset of [24, 56, 88]) {
+        for (const rx of [inX + offset, outX + offset]) {
+          ctx.beginPath();
+          ctx.moveTo(rx - 5, cy - 6);
+          ctx.lineTo(rx + 5, cy);
+          ctx.lineTo(rx - 5, cy + 6);
+          ctx.stroke();
+        }
+      }
     }
 
-    // Draw moving trays (entering on left rail, exiting on right rail)
-    if (ts.activeTray && ts.activeTray.stage === 'ENTERING') {
-      drawSealedTraySprite(ctx, ts.activeTray);
+    // Draw moving trays entering each autoclave + exiting on discharge rails
+    for (const ac of state.autoclaves || []) {
+      if (ac.activeTray && ac.activeTray.stage === 'ENTERING') {
+        drawSealedTraySprite(ctx, ac.activeTray);
+      }
     }
     for (const et of ts.exitingTrays) {
       drawSealedTraySprite(ctx, et);
@@ -4878,15 +5102,30 @@
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
     drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
 
-    // 3-Zone Pressure Meter (LOW / SAFE / DANGER) + Sealed Tray Sterilization Progress Meter
-    const ac = state.mainAutoclave;
+    // 3-Zone Pressure Meter(s) (LOW / SAFE / DANGER) + Sealed Tray Sterilization Progress Meter
+    const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
     const ts = state.traySystem;
-    if (ac) {
+    const targetTrays = level.targetTrays || 3;
+    const completed = ts ? ts.completedCount : 0;
+
+    if (acList.length > 1) {
+      drawThreeZonePressureMeter(ctx, 274, 9, 192, 16, acList[0].displayPressure, acList[0].pressure, 'AC-W');
+      drawThreeZonePressureMeter(ctx, 274, 27, 192, 16, acList[1].displayPressure, acList[1].pressure, 'AC-E');
+
+      const avgProg = acList.reduce((acc, item) => acc + (item.trayCompleted ? 1 : item.trayProgress), 0) / acList.length;
+      const anyUnstable = acList.some((a) => a.activeTray && a.activeTray.status === 'UNSTABLE');
+      const trayColor = anyUnstable ? '#ef4444' : completed >= targetTrays ? '#34d399' : '#10b981';
+      const trayText = anyUnstable
+        ? `TRAYS ${completed}/${targetTrays} UNSTABLE!`
+        : completed >= targetTrays
+        ? `TRAYS ${completed}/${targetTrays} COMPLETE!`
+        : `DUAL TRAYS ${completed}/${targetTrays}`;
+      drawGauge(ctx, 274, 46, 192, 15, avgProg, trayColor, trayText);
+    } else if (acList[0]) {
+      const ac = acList[0];
       drawThreeZonePressureMeter(ctx, 274, 11, 192, 23, ac.displayPressure, ac.pressure);
 
-      const targetTrays = level.targetTrays || 3;
       const tray = ts ? ts.activeTray : null;
-      const completed = ts ? ts.completedCount : ac.traysSterilized;
       const status = tray ? tray.status : 'COMPLETE';
       const trayColor =
         status === 'STERILIZING'
@@ -4935,8 +5174,8 @@
     const startX = LOGICAL_WIDTH / 2 - rowW / 2;
     for (let s = 0; s < totalSlots; s++) {
       const px = startX + s * (pipW + gap);
-      const isDone = s < completedSlots;
-      const isActive = s === completedSlots && ts && ts.activeTray;
+      const isDone = level.dualTargets ? Boolean(acList[s] && acList[s].trayCompleted) : s < completedSlots;
+      const isActive = level.dualTargets ? Boolean(acList[s] && acList[s].activeTray) : (s === completedSlots && ts && ts.activeTray);
       ctx.fillStyle = isDone ? '#10b981' : isActive ? '#0ea5e9' : '#0f172a';
       ctx.strokeStyle = isDone ? '#6ee7b7' : isActive ? '#7dd3fc' : '#475569';
       ctx.lineWidth = 1.2;
@@ -5001,7 +5240,7 @@
     ctx.fillText('WASD/ARROWS: MOVE  |  MOUSE + LMB: AIM & FIRE  |  E: INTERACT  |  SPACE/RMB: DASH  |  P/ESC: PAUSE  |  M: MUTE', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
   }
 
-  function drawThreeZonePressureMeter(ctx, x, y, w, h, displayPressure, actualPressure) {
+  function drawThreeZonePressureMeter(ctx, x, y, w, h, displayPressure, actualPressure, prefix) {
     const level = getCurrentLevelConfig();
     const band = getPressureBand(level);
     const zone = getPressureZone(actualPressure, level);
@@ -5047,10 +5286,10 @@
     // Crisp label
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.font = h < 18 ? 'bold 9.5px Consolas, monospace' : 'bold 10.5px Consolas, monospace';
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(6, 10, 14, 0.9)';
-    const label = `PRESSURE ${Math.round(actualPressure)}% [${zone}]`;
+    const label = `${prefix || 'PRESSURE'} ${Math.round(actualPressure)}% [${zone}]`;
     ctx.strokeText(label, x + 7, y + h / 2 + 0.5);
     ctx.fillStyle = '#f8fafc';
     ctx.fillText(label, x + 7, y + h / 2 + 0.5);
@@ -5138,20 +5377,25 @@
   }
 
   function renderPressureWarningFeedback(ctx, level) {
-    if (state.gameState !== GAME_STATES.PLAYING || !state.mainAutoclave) return;
-    const pVal = state.mainAutoclave.pressure;
+    const acList = state.autoclaves && state.autoclaves.length > 0 ? state.autoclaves : [state.mainAutoclave];
+    if (state.gameState !== GAME_STATES.PLAYING || !acList[0]) return;
     const t = state.timeElapsed;
     const band = getPressureBand(level || getCurrentLevelConfig());
 
-    const isHighDanger = pVal >= band.high;
-    const isLowDanger = pVal < Math.min(20, band.low);
+    const activeTargets = acList.filter((a) => !a.trayCompleted);
+    const checkList = activeTargets.length > 0 ? activeTargets : acList;
+    const highAc = checkList.find((a) => a.pressure >= band.high);
+    const lowAc = checkList.find((a) => a.pressure < (level && level.dualTargets ? band.low - 4 : Math.min(20, band.low)));
+    const isHighDanger = Boolean(highAc);
+    const isLowDanger = !isHighDanger && Boolean(lowAc);
     if (!isHighDanger && !isLowDanger) return;
 
+    const warnAc = highAc || lowAc;
     const pulse = 0.35 + 0.35 * Math.sin(t * (isHighDanger ? 10 : 6));
     const colorRgb = isHighDanger ? '239, 68, 68' : '56, 189, 248';
     const msg = isHighDanger
-      ? '! DANGER: OVERPRESSURE — OPEN STEAM VALVES [E] !'
-      : '! LOW PRESSURE — PRESSURIZE AUTOCLAVE [E] !';
+      ? `! DANGER (${warnAc.label}): OVERPRESSURE — VALVES [E] !`
+      : `! LOW PRESSURE (${warnAc.label}) — BOOST [E] !`;
 
     // Subtle pulsing arena edge warning border
     ctx.strokeStyle = `rgba(${colorRgb}, ${pulse * 0.75})`;
@@ -5788,8 +6032,8 @@
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '13px Consolas, monospace';
-    ctx.fillText('• Keep Pressure in SAFE band (20-85% in Sector 01, 35-74% later).', px + 54, py + 278);
-    ctx.fillText('• Turn Steam Valves [E] to drop pressure; use Main Core [E] to boost/vent.', px + 54, py + 302);
+    ctx.fillText('• Keep Pressure in SAFE band (20-85% S1, 34-68% S2, 35-74% S3).', px + 54, py + 278);
+    ctx.fillText('• Turn Valves [E], Stabilize Autoclaves [E] & Equalize Manifold [E].', px + 54, py + 302);
     ctx.fillText('• Avoid cracking Cooling Slag Crusts — stepping inside damages Hull!', px + 54, py + 326);
     ctx.fillText('• Collect Cyan Cryo Cells & Gold Scrap; dodge vents & sweeper beams.', px + 54, py + 350);
 
