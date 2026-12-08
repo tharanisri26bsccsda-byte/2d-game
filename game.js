@@ -39,44 +39,45 @@
     {
       id: 1,
       code: 'SECTOR 01',
-      name: 'SLAG BASIN',
-      subtitle: 'Contain initial ember swarm & sterilize 3 sealed trays',
-      duration: 45,
-      targetTrays: 3,
-      spawnIntervalStart: 1.55,
-      spawnIntervalEnd: 0.85,
-      maxEnemies: 14,
-      ventInterval: 6.2,
-      ventBatchCount: 2,
-      pickupInterval: 7.5,
+      name: 'GUIDED STARTER',
+      subtitle: 'Calm foundry hall — learn valves, safe pressure & sterilize 1 tray',
+      isTutorial: true,
+      simpleValves: true,
+      duration: 75,
+      targetTrays: 1,
+      safeBand: { low: 20, high: 85 },
+      pressureRate: 2.2,
+      slagInterval: 11.0,
+      maxSlagHazards: 1,
+      allowCriticalSlag: false,
+      spawnIntervalStart: 6.5,
+      spawnIntervalEnd: 5.5,
+      maxEnemies: 3,
+      ventInterval: 12.0,
+      ventBatchCount: 1,
+      pickupInterval: 9.0,
       sweepers: [],
       enemyWeights: {
-        skitter: 0.72,
-        armored: 0.16,
-        canister: 0.12,
+        skitter: 1.0,
+        armored: 0.0,
+        canister: 0.0,
         mortar: 0.0
       },
       palette: {
-        floorBase: '#181c22',
-        floorPlate: '#1e242c',
-        floorSeam: '#101318',
-        accentGlow: '#ff7b1c',
-        moltenTrim: '#e05310'
+        floorBase: '#171d24',
+        floorPlate: '#1e2630',
+        floorSeam: '#10151b',
+        accentGlow: '#f59e0b',
+        moltenTrim: '#d97706'
       },
       obstacles: [
-        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true },
-        { x: 280, y: 215, w: 96, h: 96, label: 'HS-01' },
-        { x: 904, y: 215, w: 96, h: 96, label: 'HS-02' },
-        { x: 280, y: 445, w: 96, h: 96, label: 'HS-03' },
-        { x: 904, y: 445, w: 96, h: 96, label: 'HS-04' }
+        { x: 568, y: 304, w: 144, h: 136, label: 'MAIN-AC', isMainAutoclave: true }
       ],
       lavaGrates: [
-        { x: 470, y: 196, w: 340, h: 52 },
-        { x: 470, y: 496, w: 340, h: 52 }
+        { x: 470, y: 516, w: 340, h: 52 }
       ],
       conveyors: [
-        { id: 'S1-CONV-N', x: 450, y: 118, w: 380, h: 48, dirX: 1, dirY: 0, speed: 48, lanes: 2, spawnInterval: 3.1 },
-        { id: 'S1-CONV-S', x: 450, y: 578, w: 380, h: 40, dirX: -1, dirY: 0, speed: 46, lanes: 1, spawnInterval: 2.9 }
+        { id: 'S1-CONV-N', x: 390, y: 162, w: 500, h: 32, dirX: 1, dirY: 0, speed: 24, lanes: 1, spawnInterval: 4.5 }
       ],
       coolingPlatforms: [
         { x: 112, y: 320, w: 92, h: 104, label: 'QUENCH-W' },
@@ -295,6 +296,14 @@
         completedCount: 0,
         failedCount: 0,
         completionDelayTimer: 0
+      },
+      tutorial: {
+        active: false,
+        step: 1,
+        distanceMoved: 0,
+        safeHoldTimer: 0,
+        slagSpawned: false,
+        skipped: false
       },
       particles: [],
       scorchMarks: [],
@@ -832,12 +841,17 @@
       activeFlash: 0
     }));
     initConveyorsForLevel(level);
-    state.valves = [
+    const baseValves = [
       { id: 'V-1', label: 'VALVE W', x: 508, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
-      { id: 'V-2', label: 'VALVE E', x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 },
-      { id: 'V-3', label: 'VALVE N', x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
-      { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
+      { id: 'V-2', label: 'VALVE E', x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 }
     ];
+    if (!level.simpleValves) {
+      baseValves.push(
+        { id: 'V-3', label: 'VALVE N', x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
+        { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
+      );
+    }
+    state.valves = baseValves;
     state.mainAutoclave = {
       pressure: 48,
       displayPressure: 48,
@@ -848,11 +862,19 @@
       trayProgress: 0
     };
     state.traySystem = {
-      activeTray: createSealedTray(1, 6.0),
+      activeTray: createSealedTray(1, level.isTutorial ? 5.5 : 6.0),
       exitingTrays: [],
       completedCount: 0,
       failedCount: 0,
       completionDelayTimer: 0
+    };
+    state.tutorial = {
+      active: Boolean(level.isTutorial),
+      step: 1,
+      distanceMoved: 0,
+      safeHoldTimer: 0,
+      slagSpawned: false,
+      skipped: false
     };
     state.particles = [];
     state.scorchMarks = [];
@@ -885,10 +907,12 @@
       phaseTimer: 1.5
     }));
 
-    // Seed initial cooling slag crust formations on sector entry (clear of player spawn)
-    spawnCoolingSlagCrust(level, false, true);
-    if (level.id >= 2) {
-      spawnCoolingSlagCrust(level, true, true);
+    // Seed initial cooling slag crust formations on sector entry (Level 1 spawns slag in Tutorial Step 5)
+    if (!level.isTutorial) {
+      spawnCoolingSlagCrust(level, false, true);
+      if (level.id >= 2) {
+        spawnCoolingSlagCrust(level, true, true);
+      }
     }
 
     buildArenaFloorBuffer(level);
@@ -945,6 +969,7 @@
     updateLevelProgression(dt, level);
     updatePlayer(dt, level);
     updateMachinery(dt, level);
+    updateTutorial(dt, level);
     updateConveyorSystem(dt, level);
     updateProjectiles(dt);
     updateEnemies(dt, level);
@@ -968,10 +993,54 @@
     }
   }
 
-  function getPressureZone(pressure) {
-    if (pressure < 35) return 'LOW';
-    if (pressure < 75) return 'SAFE';
+  function getPressureBand(level) {
+    return (level && level.safeBand) ? level.safeBand : { low: 35, high: 75 };
+  }
+
+  function getPressureZone(pressure, level) {
+    const band = getPressureBand(level || getCurrentLevelConfig());
+    if (pressure < band.low) return 'LOW';
+    if (pressure < band.high) return 'SAFE';
     return 'DANGER';
+  }
+
+  function updateTutorial(dt, level) {
+    const tut = state.tutorial;
+    if (!level.isTutorial || !tut || !tut.active || tut.skipped) return;
+    const ac = state.mainAutoclave;
+    const ts = state.traySystem;
+
+    if (tut.step === 1 && tut.distanceMoved >= 88) {
+      tut.step = 2;
+      playSfx('ui');
+      spawnFloatingText(state.player.x, state.player.y - 34, 'MOVEMENT READY! NOW TURN A VALVE [E]', '#34d399');
+    } else if (tut.step === 2 && state.valvesActivated >= 1) {
+      tut.step = 3;
+      playSfx('ui');
+      spawnFloatingText(state.player.x, state.player.y - 34, 'VALVE OPENED! HOLD GREEN SAFE PRESSURE', '#34d399');
+    } else if (tut.step === 3 && ac) {
+      if (getPressureZone(ac.pressure, level) === 'SAFE') {
+        tut.safeHoldTimer += dt;
+        if (tut.safeHoldTimer >= 2.0) {
+          tut.step = 4;
+          playSfx('ui');
+          spawnFloatingText(LOGICAL_WIDTH / 2, ARENA.y + 72, 'PRESSURE CONTROLLED! STERILIZING TRAY...', '#34d399');
+        }
+      }
+    } else if (tut.step === 4 && ts) {
+      const tray = ts.activeTray;
+      if (tray && tray.stage === 'IN_CHAMBER' && tray.elapsed >= tray.requiredDuration * 0.45) {
+        tut.step = 5;
+        if (!tut.slagSpawned) {
+          tut.slagSpawned = true;
+          spawnCoolingSlagCrust(level, false, true);
+          playSfx('ui');
+          spawnFloatingText(LOGICAL_WIDTH / 2, ARENA.y + 72, 'WARNING: COOLING SLAG CRUST! STAY CLEAR!', '#fbbf24');
+        }
+      }
+    } else if (tut.step === 5 && ts && ts.completedCount >= (level.targetTrays || 1)) {
+      tut.active = false;
+    }
   }
 
   function updateLevelProgression(dt, level) {
@@ -979,31 +1048,43 @@
       state.levelTimeRemaining = Math.max(0, state.levelTimeRemaining - dt);
     }
 
+    const tut = state.tutorial;
+    const tutBusy = !!(level.isTutorial && tut && tut.active && !tut.skipped);
     const progress = clamp(1 - state.levelTimeRemaining / Math.max(1, level.duration), 0, 1);
 
-    // Enemy wave spawning
-    state.spawnTimer -= dt;
-    if (state.spawnTimer <= 0) {
-      const interval = lerp(level.spawnIntervalStart, level.spawnIntervalEnd, progress);
-      state.spawnTimer = state.levelTimeRemaining <= 0 ? interval * 0.85 : interval;
-      if (state.enemies.length < level.maxEnemies) {
-        spawnEnemyForLevel(level);
+    // Enemy wave spawning (paused during Steps 1-3 of Level 1 Guided Starter)
+    if (!tutBusy || tut.step >= 4) {
+      state.spawnTimer -= dt;
+      if (state.spawnTimer <= 0) {
+        const interval = lerp(level.spawnIntervalStart, level.spawnIntervalEnd, progress);
+        state.spawnTimer = state.levelTimeRemaining <= 0 ? interval * 0.85 : interval;
+        if (state.enemies.length < level.maxEnemies) {
+          spawnEnemyForLevel(level);
+        }
       }
     }
 
-    // Floor steam/molten grate vents
-    state.ventTimer -= dt;
-    if (state.ventTimer <= 0) {
-      state.ventTimer = level.ventInterval;
-      spawnFloorVents(level.ventBatchCount, level);
+    // Floor steam/molten grate vents (gentle, paused during initial Guided Starter steps)
+    if (!tutBusy || tut.step >= 3) {
+      state.ventTimer -= dt;
+      if (state.ventTimer <= 0) {
+        state.ventTimer = level.ventInterval;
+        spawnFloorVents(level.ventBatchCount, level);
+      }
     }
 
     // Periodic Dangerous Cooling Slag Crust Hazards
-    state.slagTimer -= dt;
-    if (state.slagTimer <= 0) {
-      state.slagTimer = Math.max(3.6, 6.2 - level.id * 0.7);
-      const isCritical = level.id >= 2 && Math.random() < 0.38;
-      spawnCoolingSlagCrust(level, isCritical, false);
+    if (!tutBusy || tut.step >= 5) {
+      state.slagTimer -= dt;
+      if (state.slagTimer <= 0) {
+        state.slagTimer = level.slagInterval || Math.max(3.6, 6.2 - level.id * 0.7);
+        const maxSlag = level.maxSlagHazards !== undefined ? level.maxSlagHazards : 99;
+        if (state.slagCrusts.length < maxSlag) {
+          const allowCrit = level.allowCriticalSlag !== false && level.id >= 2;
+          const isCritical = allowCrit && Math.random() < 0.38;
+          spawnCoolingSlagCrust(level, isCritical, tutBusy);
+        }
+      }
     }
 
     // Cryo / Scrap pickups
@@ -1119,7 +1200,11 @@
     }
 
     // Derive actual post-collision speed so worker stops walking animation against walls
-    const actualSpeed = dt > 0 ? Math.hypot(p.x - prevX, p.y - prevY) / dt : 0;
+    const movedDist = Math.hypot(p.x - prevX, p.y - prevY);
+    if (state.tutorial && state.tutorial.active && !state.tutorial.skipped) {
+      state.tutorial.distanceMoved += movedDist;
+    }
+    const actualSpeed = dt > 0 ? movedDist / dt : 0;
     const refMax = p.overclockTimer > 0 ? 320 : 280;
     const targetIntensity = clamp(actualSpeed / refMax, 0, 1);
     p.moveIntensity = lerp(p.moveIntensity, targetIntensity, Math.min(1, dt * 14));
@@ -1211,7 +1296,7 @@
       } else {
         ac.doorOpen = lerp(ac.doorOpen, 0, Math.min(1, dt * 6));
         // Balanced pressure curve: rises gently, open valves relieve pressure smoothly
-        const baseRate = 3.2 + level.id * 0.7;
+        const baseRate = level.pressureRate !== undefined ? level.pressureRate : (3.2 + level.id * 0.7);
         const effectiveRate = Math.max(-2.8, baseRate - openValveCount * 2.8);
         ac.pressure = clamp(ac.pressure + effectiveRate * dt, 0, 100);
 
@@ -1308,12 +1393,16 @@
       return;
     }
 
-    // Inside chamber: strictly require SAFE PRESSURE BAND (35% - 74%) for required duration
-    const zone = getPressureZone(ac.pressure);
+    // Inside chamber: strictly require SAFE PRESSURE BAND for required duration
+    const zone = getPressureZone(ac.pressure, level);
     if (zone === 'SAFE') {
       tray.status = 'STERILIZING';
       tray.outOfBandTimer = Math.max(0, tray.outOfBandTimer - dt * 1.4);
       tray.elapsed += dt;
+      // In Guided Starter, hold final sterilization completion until Step 5 (Slag Hazard tutorial) triggers
+      if (level.isTutorial && state.tutorial && state.tutorial.active && !state.tutorial.skipped && state.tutorial.step < 5) {
+        tray.elapsed = Math.min(tray.elapsed, tray.requiredDuration * 0.72);
+      }
       ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
 
       // Continuous sterilization steam wisps from top autoclave exhaust stacks
@@ -1494,7 +1583,8 @@
 
     if (machine.isMainAutoclave) {
       const ac = state.mainAutoclave;
-      const isLow = ac.pressure < 35;
+      const band = getPressureBand(getCurrentLevelConfig());
+      const isLow = ac.pressure < band.low;
 
       if (isLow) {
         ac.pressure = Math.min(62, ac.pressure + 26);
@@ -3085,6 +3175,7 @@
     }
 
     renderHUD(ctx, level);
+    renderTutorialOverlay(ctx, level);
     renderPressureWarningFeedback(ctx, level);
     renderOverlays(ctx, level);
     renderCrosshair(ctx);
@@ -3221,34 +3312,38 @@
   function drawCircularPressureGauge(ctx, gx, gy, radius, pressure, seed) {
     const t = state.timeElapsed;
     const ratio = clamp(pressure / 100, 0, 1);
-    const zone = getPressureZone(pressure);
+    const level = getCurrentLevelConfig();
+    const band = getPressureBand(level);
+    const lowEnd = band.low / 100;
+    const highEnd = band.high / 100;
+    const zone = getPressureZone(pressure, level);
     const startA = Math.PI * 0.75;
     const sweepA = Math.PI * 1.5;
 
-    ctx.fillStyle = '#090c10';
-    ctx.strokeStyle = '#64748b';
+    ctx.fillStyle = '#090d12';
+    ctx.strokeStyle = zone === 'DANGER' ? '#ef4444' : zone === 'SAFE' ? '#10b981' : '#64748b';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(gx, gy, radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // 3 colored pressure zone arcs (Low: 0-35%, Safe: 35-75%, Danger: 75-100%)
+    // 3 colored pressure zone arcs using active sector band
     const arcR = radius - 3.2;
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = '#38bdf8';
     ctx.beginPath();
-    ctx.arc(gx, gy, arcR, startA, startA + sweepA * 0.35);
+    ctx.arc(gx, gy, arcR, startA, startA + sweepA * lowEnd);
     ctx.stroke();
 
     ctx.strokeStyle = '#10b981';
     ctx.beginPath();
-    ctx.arc(gx, gy, arcR, startA + sweepA * 0.35, startA + sweepA * 0.75);
+    ctx.arc(gx, gy, arcR, startA + sweepA * lowEnd, startA + sweepA * highEnd);
     ctx.stroke();
 
     ctx.strokeStyle = '#ef4444';
     ctx.beginPath();
-    ctx.arc(gx, gy, arcR, startA + sweepA * 0.75, startA + sweepA);
+    ctx.arc(gx, gy, arcR, startA + sweepA * highEnd, startA + sweepA);
     ctx.stroke();
 
     // Animated pressure gauge needle with subtle mechanical flutter
@@ -3646,11 +3741,13 @@
   function renderMainAutoclave(ctx, ob, isNearest, isReady) {
     const t = state.timeElapsed;
     const ac = state.mainAutoclave;
+    const level = getCurrentLevelConfig();
+    const band = getPressureBand(level);
     const pressureRatio = clamp(ac.pressure / 100, 0, 1);
-    const critical = pressureRatio >= 0.75;
+    const critical = ac.pressure >= band.high;
 
     // Subtle mechanical vibration when pressure is high
-    const jitterAmp = critical ? (pressureRatio - 0.7) * 5 : 0;
+    const jitterAmp = critical ? ((ac.pressure - band.high + 5) / 100) * 5 : 0;
     const jx = jitterAmp > 0 ? (Math.random() - 0.5) * jitterAmp : 0;
     const jy = jitterAmp > 0 ? (Math.random() - 0.5) * jitterAmp : 0;
 
@@ -3823,8 +3920,8 @@
     drawCircularPressureGauge(ctx, x + 22, y + 18, 12.5, ac.displayPressure, x);
 
     // 7. Warning Lights (Top Corners — Emerald Safe / Amber-Blue Low / Crimson Danger)
-    const pZone = getPressureZone(ac.pressure);
-    const lowCrit = ac.pressure < 20;
+    const pZone = getPressureZone(ac.pressure, level);
+    const lowCrit = ac.pressure < band.low;
     const strobeSpeed = critical ? 11 : lowCrit ? 6 : 2.5;
     const lightRgb = critical ? '255, 42, 58' : pZone === 'LOW' ? '56, 189, 248' : '16, 185, 129';
     for (let li = 0; li < 2; li++) {
@@ -3876,7 +3973,7 @@
 
     // Interactive [E] prompt above Main Autoclave
     if (isNearest) {
-      const isLow = ac.pressure < 35;
+      const isLow = ac.pressure < band.low;
       const badgeW = isReady ? 162 : 112;
       const badgeH = 24;
       const bx = cx - badgeW / 2;
@@ -4178,12 +4275,19 @@
       ctx.stroke();
 
       // Ground interaction indicator pulse ring
+      const tutValveGuide = !!(
+        state.tutorial &&
+        state.tutorial.active &&
+        !state.tutorial.skipped &&
+        state.tutorial.step === 2 &&
+        isReady
+      );
       if (isReady || isOpen) {
-        const ringAlpha = isOpen ? 0.65 : 0.25 + 0.2 * Math.sin(t * 4 + v.x);
-        ctx.strokeStyle = isOpen ? `rgba(34, 211, 238, ${ringAlpha})` : `rgba(251, 191, 36, ${ringAlpha})`;
-        ctx.lineWidth = isNearest ? 2.5 : 1.6;
+        const ringAlpha = isOpen ? 0.65 : tutValveGuide ? 0.55 + 0.35 * Math.sin(t * 7) : 0.25 + 0.2 * Math.sin(t * 4 + v.x);
+        ctx.strokeStyle = isOpen ? `rgba(34, 211, 238, ${ringAlpha})` : tutValveGuide ? `rgba(52, 211, 153, ${ringAlpha})` : `rgba(251, 191, 36, ${ringAlpha})`;
+        ctx.lineWidth = isNearest || tutValveGuide ? 2.6 : 1.6;
         ctx.beginPath();
-        ctx.arc(v.x, v.y, v.radius + (isNearest ? 9 : 6), 0, Math.PI * 2);
+        ctx.arc(v.x, v.y, v.radius + (isNearest ? 9 : tutValveGuide ? 10 : 6), 0, Math.PI * 2);
         ctx.stroke();
       }
 
@@ -4898,16 +5002,18 @@
   }
 
   function drawThreeZonePressureMeter(ctx, x, y, w, h, displayPressure, actualPressure) {
-    const zone = getPressureZone(actualPressure);
+    const level = getCurrentLevelConfig();
+    const band = getPressureBand(level);
+    const zone = getPressureZone(actualPressure, level);
     const ratio = clamp(displayPressure / 100, 0, 1);
 
     ctx.fillStyle = '#090c10';
     ctx.fillRect(x, y, w, h);
 
-    // Three Pressure Zones: Low (0-35%), Safe (35-75%), Danger (75-100%)
-    const lowW = (w - 4) * 0.35;
-    const safeW = (w - 4) * 0.40;
-    const dangerW = (w - 4) * 0.25;
+    // Three Pressure Zones: Low, Safe, Danger (scales per sector band)
+    const lowW = (w - 4) * (band.low / 100);
+    const safeW = (w - 4) * ((band.high - band.low) / 100);
+    const dangerW = (w - 4) * ((100 - band.high) / 100);
 
     ctx.fillStyle = zone === 'LOW' ? 'rgba(56, 189, 248, 0.55)' : 'rgba(56, 189, 248, 0.22)';
     ctx.fillRect(x + 2, y + 2, lowW, h - 4);
@@ -4951,13 +5057,94 @@
     ctx.textBaseline = 'alphabetic';
   }
 
-  function renderPressureWarningFeedback(ctx) {
+  function renderTutorialOverlay(ctx, level) {
+    if (state.gameState !== GAME_STATES.PLAYING || !level.isTutorial) return;
+    const tut = state.tutorial;
+    if (!tut || !tut.active || tut.skipped) return;
+
+    const steps = [
+      {
+        title: 'STEP 1/5 // MOVE WORKER',
+        text: 'Use WASD or Arrow Keys to walk around the autoclave bay.',
+        accent: '#38bdf8'
+      },
+      {
+        title: 'STEP 2/5 // OPERATE STEAM VALVES',
+        text: 'Walk beside a glowing Steam Valve and press [E] (or click it) to vent.',
+        accent: '#facc15'
+      },
+      {
+        title: 'STEP 3/5 // CONTROL PRESSURE',
+        text: 'Keep Autoclave Pressure inside the wide green SAFE band (20–85%).',
+        accent: '#10b981'
+      },
+      {
+        title: 'STEP 4/5 // STERILIZE SEALED TRAY',
+        text: 'Hold SAFE pressure while Tray #1 moves through the chamber to sterilize it.',
+        accent: '#34d399'
+      },
+      {
+        title: 'STEP 5/5 // AVOID SLAG HAZARDS',
+        text: 'Stay clear of cracking Cooling Slag Crusts until Tray #1 completes!',
+        accent: '#ff7b1c'
+      }
+    ];
+    const idx = clamp(tut.step - 1, 0, steps.length - 1);
+    const info = steps[idx];
+
+    const w = 680;
+    const h = 46;
+    const x = LOGICAL_WIDTH / 2 - w / 2;
+    const y = ARENA.y + 6;
+
+    // Backdrop plaque
+    ctx.fillStyle = 'rgba(10, 15, 22, 0.9)';
+    ctx.strokeStyle = info.accent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Step indicator pips on left
+    for (let i = 0; i < steps.length; i++) {
+      const px = x + 16 + i * 16;
+      const py = y + 14;
+      const done = i < idx;
+      const curr = i === idx;
+      ctx.fillStyle = done ? '#10b981' : curr ? info.accent : '#1e293b';
+      ctx.strokeStyle = done ? '#6ee7b7' : curr ? '#ffffff' : '#475569';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(px, py - 4, 11, 8);
+      ctx.strokeRect(px, py - 4, 11, 8);
+    }
+
+    // Step title & instruction line
+    ctx.textAlign = 'left';
+    ctx.fillStyle = info.accent;
+    ctx.font = 'bold 11.5px Consolas, monospace';
+    ctx.fillText(`GUIDED STARTER  |  ${info.title}`, x + 104, y + 18);
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText(info.text, x + 16, y + 36);
+
+    // Optional Skip Tutorial pill on top-right of card
+    drawHudPill(ctx, 'skip_tut_btn', x + w - 74, y + 10, 62, 26, 'SKIP', '#94a3b8', () => {
+      tut.skipped = true;
+      tut.active = false;
+      playSfx('ui');
+    });
+  }
+
+  function renderPressureWarningFeedback(ctx, level) {
     if (state.gameState !== GAME_STATES.PLAYING || !state.mainAutoclave) return;
     const pVal = state.mainAutoclave.pressure;
     const t = state.timeElapsed;
+    const band = getPressureBand(level || getCurrentLevelConfig());
 
-    const isHighDanger = pVal >= 75;
-    const isLowDanger = pVal < 20;
+    const isHighDanger = pVal >= band.high;
+    const isLowDanger = pVal < Math.min(20, band.low);
     if (!isHighDanger && !isLowDanger) return;
 
     const pulse = 0.35 + 0.35 * Math.sin(t * (isHighDanger ? 10 : 6));
@@ -4971,11 +5158,12 @@
     ctx.lineWidth = 6;
     ctx.strokeRect(ARENA.x + 3, ARENA.y + 3, ARENA.w - 6, ARENA.h - 6);
 
-    // Top-center warning banner
+    // Top-center warning banner (shifts below tutorial plaque if active)
+    const tutShowing = !!(level && level.isTutorial && state.tutorial && state.tutorial.active && !state.tutorial.skipped);
     const bw = 460;
     const bh = 26;
     const bx = LOGICAL_WIDTH / 2 - bw / 2;
-    const by = ARENA.y + 8;
+    const by = tutShowing ? ARENA.y + 56 : ARENA.y + 8;
 
     ctx.fillStyle = `rgba(9, 12, 16, ${0.72 + pulse * 0.2})`;
     ctx.strokeStyle = `rgb(${colorRgb})`;
@@ -5442,7 +5630,7 @@
       62,
       'START GAME',
       '#ff7b1c',
-      'Deploy Coolant Rig into Sector 01 — Slag Basin',
+      'Start Sector 01 // Guided Starter (Beginner Tutorial)',
       startNewRun
     );
 
@@ -5534,7 +5722,7 @@
 
     const cardX = px + 36;
     const cardW = panelW - 72;
-    const accents = ['#ff7b1c', '#f59e0b', '#ff3b2f'];
+    const accents = ['#34d399', '#f59e0b', '#ff3b2f'];
 
     LEVELS.forEach((lvl, idx) => {
       const cy = py + 62 + idx * 108;
@@ -5600,10 +5788,10 @@
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '13px Consolas, monospace';
-    ctx.fillText('• Keep Autoclave Pressure in the SAFE band (35-74%) to sterilize trays.', px + 54, py + 278);
+    ctx.fillText('• Keep Pressure in SAFE band (20-85% in Sector 01, 35-74% later).', px + 54, py + 278);
     ctx.fillText('• Turn Steam Valves [E] to drop pressure; use Main Core [E] to boost/vent.', px + 54, py + 302);
-    ctx.fillText('• Collect Cyan Cryo Cells (+20 Hull + Overclock) & Gold Scrap Cores.', px + 54, py + 326);
-    ctx.fillText('• Dodge telegraphed floor vents, canisters & rotating sweeper beams.', px + 54, py + 350);
+    ctx.fillText('• Avoid cracking Cooling Slag Crusts — stepping inside damages Hull!', px + 54, py + 326);
+    ctx.fillText('• Collect Cyan Cryo Cells & Gold Scrap; dodge vents & sweeper beams.', px + 54, py + 350);
 
     drawModalButton(ctx, 'inst_back_btn', LOGICAL_WIDTH / 2 - 115, py + 402, 230, 46, 'BACK TO MENU', '#22d3ee', () => {
       state.menuView = 'main';
