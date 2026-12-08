@@ -1081,9 +1081,9 @@
     const trayDuration = level.isTutorial ? 5.5 : level.multiTarget ? 6.5 : level.dualTargets ? 6.5 : 6.0;
     state.autoclaves = acMachines.map((m, idx) => {
       const startPressure = level.multiTarget
-        ? [56, 37, 65][idx % 3]
+        ? [56, 42, 61][idx % 3]
         : level.dualTargets
-        ? (idx === 0 ? 54 : 31)
+        ? (idx === 0 ? 55 : 36)
         : 48;
       const driftBias = level.multiTarget
         ? [0.65, -0.45, 0.25][idx % 3]
@@ -1367,7 +1367,8 @@
       if (state.slagTimer <= 0) {
         state.slagTimer = level.slagInterval || Math.max(3.6, 6.2 - level.id * 0.7);
         const maxSlag = level.maxSlagHazards !== undefined ? level.maxSlagHazards : 99;
-        if (state.slagCrusts.length < maxSlag) {
+        const activeSlagCount = state.hazards.filter((h) => h.kind === 'slagCrust').length;
+        if (activeSlagCount < maxSlag) {
           const allowCrit = level.allowCriticalSlag !== false && level.id >= 2;
           const isCritical = allowCrit && Math.random() < 0.38;
           spawnCoolingSlagCrust(level, isCritical, tutBusy);
@@ -1830,7 +1831,7 @@
         }
       }
     } else {
-      const graceTime = level.multiTarget ? 1.05 : level.dualTargets ? 1.45 : 1.15;
+      const graceTime = level.multiTarget ? 1.55 : level.dualTargets ? 1.55 : 1.15;
       tray.status = 'UNSTABLE';
       tray.outOfBandTimer += dt;
       ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
