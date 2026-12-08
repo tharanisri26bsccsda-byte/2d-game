@@ -297,7 +297,10 @@
       dashDirY: 0,
       invulnTimer: 0,
       walkCycle: 0,
-      recoil: 0
+      recoil: 0,
+      animState: 'idle',
+      workTimer: 0,
+      moveIntensity: 0
     };
   }
 
@@ -881,6 +884,7 @@
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     if (p.overclockTimer > 0) p.overclockTimer = Math.max(0, p.overclockTimer - dt);
     if (p.recoil > 0) p.recoil = Math.max(0, p.recoil - dt * 28);
+    if (p.workTimer > 0) p.workTimer = Math.max(0, p.workTimer - dt);
 
     // Overheat recovery
     if (p.overheated) {
@@ -934,6 +938,9 @@
         p.vx = (p.vx / speed) * maxSpeed;
         p.vy = (p.vy / speed) * maxSpeed;
       }
+
+      const targetIntensity = clamp(speed / maxSpeed, 0, 1);
+      p.moveIntensity = lerp(p.moveIntensity, targetIntensity, dt * 10);
     }
 
     p.x += p.vx * dt;
@@ -971,6 +978,15 @@
     if (wantsFire && p.fireCooldown <= 0 && !p.overheated && p.dashActiveTimer <= 0) {
       fireCryoBolt(p);
     }
+
+    // Determine worker animation state: working > walking > idle
+    if (p.workTimer > 0 || p.dashActiveTimer > 0 || wantsFire) {
+      p.animState = 'working';
+    } else if (p.moveIntensity > 0.12) {
+      p.animState = 'walking';
+    } else {
+      p.animState = 'idle';
+    }
   }
 
   function triggerVentDash(p) {
@@ -986,6 +1002,7 @@
     p.dashDirY = dy;
     p.dashActiveTimer = 0.17;
     p.dashCooldown = p.dashMaxCooldown;
+    p.workTimer = 0.28;
     p.invulnTimer = Math.max(p.invulnTimer, 0.28);
     p.heat = Math.max(0, p.heat - 35);
     if (p.overheated && p.heat < 40) {
@@ -1018,6 +1035,7 @@
     const overclock = p.overclockTimer > 0;
     p.fireCooldown = overclock ? 0.085 : 0.135;
     p.recoil = 5;
+    p.workTimer = 0.22;
     p.heat = Math.min(p.maxHeat, p.heat + (overclock ? 2.5 : 5.2));
 
     if (p.heat >= p.maxHeat) {
@@ -2589,67 +2607,191 @@
 
   function renderPlayer(ctx) {
     const p = state.player;
-    if (p.invulnTimer > 0 && Math.floor(state.timeElapsed * 22) % 2 === 0 && p.dashActiveTimer <= 0) {
+    const t = state.timeElapsed;
+    if (p.invulnTimer > 0 && Math.floor(t * 22) % 2 === 0 && p.dashActiveTimer <= 0) {
       ctx.globalAlpha = 0.45;
     }
+
+    const isWorking = p.animState === 'working';
+    const isWalking = p.animState === 'walking';
+    const idleBreath = Math.sin(t * 3.4) * (isWalking ? 0.4 : 1.15);
+    const stride = isWalking ? Math.sin(p.walkCycle) * 7.5 * p.moveIntensity : isWorking ? 2.5 : 0;
+    const bodyTwist = isWalking ? Math.sin(p.walkCycle) * 0.08 * p.moveIntensity : 0;
+    const workLean = isWorking ? 2.2 - p.recoil * 0.45 : 0;
 
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    // Dash readiness / Overclock subtle ring
-    if (p.overclockTimer > 0) {
-      ctx.strokeStyle = 'rgba(103, 232, 249, 0.7)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, p.radius + 7, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    // High-visibility ground clarity ring (keeps worker crisp over dark steel & molten lava)
+    const auraColor = p.overheated ? 'rgba(255, 59, 47, 0.35)' : p.overclockTimer > 0 ? 'rgba(103, 232, 249, 0.55)' : 'rgba(56, 189, 248, 0.28)';
+    ctx.strokeStyle = auraColor;
+    ctx.lineWidth = p.overclockTimer > 0 ? 2.5 : 1.8;
     ctx.beginPath();
-    ctx.arc(3, 5, p.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, p.radius + 5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Ground contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    ctx.beginPath();
+    ctx.ellipse(2, 5, p.radius + 1, p.radius - 2, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotate chassis toward aim angle
+    // Rotate worker cleanly toward aim direction
     ctx.rotate(p.angle);
 
-    // Articulated treads / rig shoulders
-    const treadBob = Math.sin(p.walkCycle) * 2;
-    ctx.fillStyle = '#1e293b';
-    ctx.strokeStyle = '#64748b';
+    // 1. HEAVY BOOTS (steel-toed industrial boots alternating during walk stride)
+    drawWorkerBoot(ctx, -3 + stride, -9, isWorking ? -0.1 : 0);
+    drawWorkerBoot(ctx, -3 - stride, 9, isWorking ? 0.1 : 0);
+
+    ctx.save();
+    ctx.translate(workLean, 0);
+    ctx.rotate(bodyTwist);
+
+    // 2. CRYO PACK & TANK (worn behind industrial uniform)
+    ctx.fillStyle = '#0e7490';
+    ctx.strokeStyle = '#090c10';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(-14 + treadBob, -17, 26, 8, 3);
-    ctx.roundRect(-14 - treadBob, 9, 26, 8, 3);
+    ctx.roundRect(-16, -9, 9, 18, 3);
     ctx.fill();
     ctx.stroke();
+    ctx.fillStyle = p.overheated ? '#ff4d2e' : '#67e8f9';
+    ctx.fillRect(-13, -5, 3, 10);
 
-    // Main armored coolant rig hull
-    ctx.fillStyle = '#2d3748';
-    ctx.strokeStyle = p.overheated ? '#ff3b2f' : '#38bdf8';
-    ctx.lineWidth = 2.5;
+    // 3. INDUSTRIAL UNIFORM (high-contrast cobalt-blue insulated suit + yellow safety stripes)
+    ctx.fillStyle = '#1d4ed8';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(0, 0, p.radius - 2, 0, Math.PI * 2);
+    ctx.roundRect(-10, -13 - idleBreath * 0.4, 18, 26 + idleBreath * 0.8, 7);
     ctx.fill();
     ctx.stroke();
 
-    // Cryo-Suppressor Nozzle
-    const barrelX = 6 - p.recoil;
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(barrelX, -5, 19, 10);
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(barrelX, -5, 19, 10);
+    // High-visibility safety vest / shoulder reflective stripes
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-5, -11, 5, 6);
+    ctx.fillRect(-5, 5, 5, 6);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-7, -11, 2, 22);
 
-    // Core visor glow
+    // 4. ARMS, CRYO-SUPPRESSOR LANCE & SAFETY GLOVES
+    const toolRecoil = p.recoil;
+    const armPump = isWorking ? Math.sin(t * 24) * 1.2 : isWalking ? Math.sin(p.walkCycle) * 1.6 : Math.sin(t * 3.4) * 0.6;
+
+    // Uniform sleeves reaching forward
+    ctx.fillStyle = '#2563eb';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(0, -13, 12 - toolRecoil * 0.3, 6, 2.5);
+    ctx.roundRect(2, 7, 13 - toolRecoil * 0.4, 6, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cryo-Suppressor industrial tool (held across front/right side)
+    const gunX = 8 - toolRecoil + armPump * 0.35;
+    ctx.fillStyle = '#334155';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(gunX, -4, 19, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cryo coil & glowing nozzle tip when working
+    ctx.fillStyle = p.overheated ? '#ff3b2f' : '#22d3ee';
+    ctx.fillRect(gunX + 7, -2.5, 8, 5);
+    if (isWorking && !p.overheated) {
+      ctx.fillStyle = 'rgba(103, 232, 249, 0.78)';
+      ctx.beginPath();
+      ctx.arc(gunX + 20, 0, 4.5 + Math.sin(t * 40) * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Safety Gloves (bright orange/amber insulated gauntlets gripping barrel & stock)
+    drawWorkerGlove(ctx, gunX + 1, 7.5);
+    drawWorkerGlove(ctx, gunX + 7, -5.5);
+
+    // 5. PROTECTIVE HELMET (high-visibility safety yellow hard hat + brim + glowing cyan visor)
+    const headBob = isWalking ? Math.cos(p.walkCycle * 2) * 0.8 : idleBreath * 0.5;
+    ctx.save();
+    ctx.translate(headBob, 0);
+
+    // Helmet brim (faces forward along +X)
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(3.5, 0, 10.5, 9.5, 0, -Math.PI * 0.55, Math.PI * 0.55);
+    ctx.fill();
+    ctx.stroke();
+
+    // Protective visor / safety goggles peeking under helmet brim
     ctx.fillStyle = p.overheated ? '#ff4d2e' : '#22d3ee';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(3, 0, 5.5, 0, Math.PI * 2);
+    ctx.roundRect(4.5, -5.5, 5.5, 11, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Hard hat main dome
+    const helmGrad = ctx.createRadialGradient(-1, -2, 1, 0, 0, 10);
+    helmGrad.addColorStop(0, '#fef08a');
+    helmGrad.addColorStop(0.65, '#facc15');
+    helmGrad.addColorStop(1, '#ca8a04');
+    ctx.fillStyle = helmGrad;
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(-1, 0, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Helmet top reinforcement ridge
+    ctx.fillStyle = '#fef9c3';
+    ctx.beginPath();
+    ctx.roundRect(-7, -2, 12, 4, 2);
     ctx.fill();
 
     ctx.restore();
+    ctx.restore();
+    ctx.restore();
     ctx.globalAlpha = 1;
+  }
+
+  function drawWorkerBoot(ctx, x, y, angle) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    // Heavy dark boot body
+    ctx.fillStyle = '#111827';
+    ctx.strokeStyle = '#05070a';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-6, -3.5, 13, 7, 2.5);
+    ctx.fill();
+    ctx.stroke();
+    // Steel toe cap
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(3, -2.5, 3.5, 5);
+    ctx.restore();
+  }
+
+  function drawWorkerGlove(ctx, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    // Cuff + insulated safety glove
+    ctx.fillStyle = '#f59e0b';
+    ctx.strokeStyle = '#090c10';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(-3.5, -3, 7, 6, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fde68a';
+    ctx.fillRect(0.5, -1.5, 2, 3);
+    ctx.restore();
   }
 
   function renderProjectiles(ctx) {
