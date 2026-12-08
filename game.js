@@ -67,6 +67,19 @@
         { x: 904, y: 215, w: 96, h: 96, label: 'HS-02' },
         { x: 280, y: 445, w: 96, h: 96, label: 'HS-03' },
         { x: 904, y: 445, w: 96, h: 96, label: 'HS-04' }
+      ],
+      lavaGrates: [
+        { x: 470, y: 196, w: 340, h: 52 },
+        { x: 470, y: 496, w: 340, h: 52 }
+      ],
+      conveyors: [
+        { x: 450, y: 122, w: 380, h: 36, dirX: 1, dirY: 0, speed: 44 },
+        { x: 450, y: 586, w: 380, h: 36, dirX: -1, dirY: 0, speed: 44 }
+      ],
+      coolingPlatforms: [
+        { x: 564, y: 316, w: 152, h: 112, label: 'SLAG PAD' },
+        { x: 112, y: 320, w: 92, h: 104, label: 'QUENCH-W' },
+        { x: 1076, y: 320, w: 92, h: 104, label: 'QUENCH-E' }
       ]
     },
     {
@@ -111,6 +124,20 @@
         { x: 584, y: 316, w: 112, h: 112, label: 'CORE-M' },
         { x: 210, y: 324, w: 72, h: 96, label: 'VLV-W' },
         { x: 998, y: 324, w: 72, h: 96, label: 'VLV-E' }
+      ],
+      lavaGrates: [
+        { x: 356, y: 164, w: 140, h: 60 },
+        { x: 784, y: 164, w: 140, h: 60 },
+        { x: 356, y: 520, w: 140, h: 60 },
+        { x: 784, y: 520, w: 140, h: 60 }
+      ],
+      conveyors: [
+        { x: 114, y: 168, w: 36, h: 408, dirX: 0, dirY: 1, speed: 46 },
+        { x: 1130, y: 168, w: 36, h: 408, dirX: 0, dirY: -1, speed: 46 }
+      ],
+      coolingPlatforms: [
+        { x: 572, y: 136, w: 136, h: 86, label: 'SLAG-N' },
+        { x: 572, y: 522, w: 136, h: 86, label: 'SLAG-S' }
       ]
     },
     {
@@ -167,6 +194,19 @@
         { x: 834, y: 336, w: 72, h: 72, label: 'GEN-B' },
         { x: 604, y: 185, w: 72, h: 64, label: 'BAFFLE-N' },
         { x: 604, y: 495, w: 72, h: 64, label: 'BAFFLE-S' }
+      ],
+      lavaGrates: [
+        { x: 520, y: 316, w: 240, h: 112 },
+        { x: 126, y: 150, w: 120, h: 444 },
+        { x: 1034, y: 150, w: 120, h: 444 }
+      ],
+      conveyors: [
+        { x: 320, y: 118, w: 640, h: 34, dirX: 1, dirY: 0, speed: 52 },
+        { x: 320, y: 592, w: 640, h: 34, dirX: -1, dirY: 0, speed: 52 }
+      ],
+      coolingPlatforms: [
+        { x: 256, y: 326, w: 94, h: 92, label: 'COOL-W' },
+        { x: 930, y: 326, w: 94, h: 92, label: 'COOL-E' }
       ]
     }
   ];
@@ -291,6 +331,11 @@
     bindInputEvents();
     loadLevel(0, false);
     setGameState(GAME_STATES.TITLE);
+
+    const hashMatch = /^#sector([1-3])$/.exec(window.location.hash);
+    if (hashMatch) {
+      startRunAtLevel(parseInt(hashMatch[1], 10) - 1);
+    }
 
     lastTimestamp = performance.now();
     requestAnimationFrame(gameLoop);
@@ -767,6 +812,7 @@
     updateHazards(dt, level);
     updatePickups(dt);
     checkCollisions(level);
+    updateFoundryAtmosphere(dt, level);
     updateParticles(dt);
 
     // Combo decay
@@ -892,6 +938,27 @@
 
     p.x += p.vx * dt;
     p.y += p.vy * dt;
+
+    // Conveyor belt gentle transport drift & Cooling Slag Platform thermal quench
+    if (p.dashActiveTimer <= 0) {
+      if (level.conveyors) {
+        for (const cv of level.conveyors) {
+          if (pointInRect(p.x, p.y, cv)) {
+            p.x += cv.dirX * cv.speed * dt;
+            p.y += cv.dirY * cv.speed * dt;
+            break;
+          }
+        }
+      }
+      if (level.coolingPlatforms) {
+        for (const cp of level.coolingPlatforms) {
+          if (pointInRect(p.x, p.y, cp)) {
+            p.heat = Math.max(0, p.heat - dt * 22);
+            break;
+          }
+        }
+      }
+    }
 
     // Resolve collisions against arena walls and steel obstacles
     constrainCircleToArena(p);
@@ -1444,7 +1511,7 @@
   }
 
   function spawnParticle(x, y, vx, vy, life, size, color) {
-    if (state.particles.length > 260) return;
+    if (state.particles.length > 220) return;
     state.particles.push({
       kind: 'spark',
       x,
@@ -1456,6 +1523,84 @@
       size,
       color
     });
+  }
+
+  function spawnSmokePuff(x, y, vx, vy, radius, maxRadius, life, tint) {
+    if (state.particles.length > 220) return;
+    state.particles.push({
+      kind: 'smoke',
+      x,
+      y,
+      vx,
+      vy,
+      radius,
+      startRadius: radius,
+      maxRadius,
+      life,
+      maxLife: life,
+      color: tint || 'rgba(203, 213, 225, 0.22)'
+    });
+  }
+
+  function updateFoundryAtmosphere(dt, level) {
+    // Sparks rising from molten lava grates & perimeter moat
+    if (level.lavaGrates && Math.random() < dt * 11) {
+      const g = level.lavaGrates[Math.floor(Math.random() * level.lavaGrates.length)];
+      spawnParticle(
+        g.x + Math.random() * g.w,
+        g.y + Math.random() * g.h,
+        (Math.random() - 0.5) * 30,
+        -25 - Math.random() * 55,
+        0.7 + Math.random() * 0.6,
+        2 + Math.random() * 1.5,
+        Math.random() < 0.5 ? '#ff8c24' : '#fde047'
+      );
+    }
+
+    // Soft rising smoke from large autoclave machines & cooling slag pads
+    if (Math.random() < dt * 9) {
+      if (level.obstacles.length > 0 && Math.random() < 0.6) {
+        const ob = level.obstacles[Math.floor(Math.random() * level.obstacles.length)];
+        spawnSmokePuff(
+          ob.x + ob.w * (0.25 + Math.random() * 0.5),
+          ob.y + 8,
+          (Math.random() - 0.5) * 16,
+          -24 - Math.random() * 22,
+          6,
+          22,
+          1.1 + Math.random() * 0.5,
+          'rgba(148, 163, 184, 0.16)'
+        );
+      } else if (level.coolingPlatforms && level.coolingPlatforms.length > 0) {
+        const cp = level.coolingPlatforms[Math.floor(Math.random() * level.coolingPlatforms.length)];
+        spawnSmokePuff(
+          cp.x + 14 + Math.random() * (cp.w - 28),
+          cp.y + 14 + Math.random() * (cp.h - 28),
+          (Math.random() - 0.5) * 14,
+          -18 - Math.random() * 18,
+          5,
+          18,
+          0.95,
+          'rgba(165, 243, 252, 0.14)'
+        );
+      }
+    }
+
+    // Periodic wall steam pipe vent jets
+    if (Math.random() < dt * 7) {
+      const fromLeft = Math.random() < 0.5;
+      const vy = ARENA.y + 120 + Math.random() * (ARENA.h - 240);
+      spawnSmokePuff(
+        fromLeft ? ARENA.x - 4 : ARENA.x + ARENA.w + 4,
+        vy,
+        fromLeft ? 48 + Math.random() * 26 : -48 - Math.random() * 26,
+        -12 - Math.random() * 16,
+        7,
+        26,
+        0.85,
+        'rgba(226, 232, 240, 0.22)'
+      );
+    }
   }
 
   function spawnShockwave(x, y, maxRadius, color) {
@@ -1501,6 +1646,12 @@
       if (pt.kind === 'ring') {
         const t = 1 - pt.life / pt.maxLife;
         pt.radius = lerp(12, pt.maxRadius, t);
+      } else if (pt.kind === 'smoke') {
+        const t = 1 - pt.life / pt.maxLife;
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vx *= 0.96;
+        pt.radius = lerp(pt.startRadius, pt.maxRadius, t);
       } else {
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
@@ -1726,27 +1877,27 @@
     floorBuffer.height = LOGICAL_HEIGHT;
     const fctx = floorBuffer.getContext('2d');
 
-    // Outer foundry deck
-    fctx.fillStyle = '#0c0f13';
-    fctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    // Start transparent so Layer 0 parallax molten lava pools glow through moat & grates
+    fctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
-    // Molten perimeter channel
-    fctx.fillStyle = '#24110a';
-    fctx.fillRect(ARENA.x - 14, ARENA.y - 14, ARENA.w + 28, ARENA.h + 28);
+    // Industrial side bulkheads flanking outer molten lava moat (keeps moat strips visible!)
+    fctx.fillStyle = '#12161c';
+    fctx.fillRect(0, 68, 18, LOGICAL_HEIGHT - 112);
+    fctx.fillRect(LOGICAL_WIDTH - 18, 68, 18, LOGICAL_HEIGHT - 112);
 
-    // Hazard stripe border around autoclave chamber
+    // Hazard stripe border around autoclave chamber wall
     fctx.save();
     fctx.beginPath();
-    fctx.rect(ARENA.x - 10, ARENA.y - 10, ARENA.w + 20, ARENA.h + 20);
+    fctx.rect(ARENA.x - 14, ARENA.y - 14, ARENA.w + 28, ARENA.h + 28);
     fctx.clip();
-    fctx.fillStyle = '#1b1f25';
-    fctx.fillRect(ARENA.x - 10, ARENA.y - 10, ARENA.w + 20, ARENA.h + 20);
-    fctx.strokeStyle = 'rgba(242, 183, 5, 0.55)';
+    fctx.fillStyle = '#191e26';
+    fctx.fillRect(ARENA.x - 14, ARENA.y - 14, ARENA.w + 28, ARENA.h + 28);
+    fctx.strokeStyle = 'rgba(242, 183, 5, 0.58)';
     fctx.lineWidth = 10;
     for (let sx = ARENA.x - ARENA.h; sx < ARENA.x + ARENA.w + ARENA.h; sx += 34) {
       fctx.beginPath();
-      fctx.moveTo(sx, ARENA.y - 12);
-      fctx.lineTo(sx + ARENA.h + 24, ARENA.y + ARENA.h + 12);
+      fctx.moveTo(sx, ARENA.y - 16);
+      fctx.lineTo(sx + ARENA.h + 32, ARENA.y + ARENA.h + 16);
       fctx.stroke();
     }
     fctx.restore();
@@ -1755,7 +1906,7 @@
     fctx.fillStyle = level.palette.floorBase;
     fctx.fillRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
 
-    // Steel floor plate tiles + corner rivets
+    // Steel floor plate tiles + diamond-plate accents + corner rivets
     const tileW = 73;
     const tileH = 71.5;
     for (let gx = ARENA.x; gx < ARENA.x + ARENA.w - 4; gx += tileW) {
@@ -1766,16 +1917,18 @@
         fctx.lineWidth = 1;
         fctx.strokeRect(gx + 2, gy + 2, tileW - 4, tileH - 4);
 
-        // Subtle rivets
-        fctx.fillStyle = 'rgba(255,255,255,0.06)';
+        // Subtle steel plate cross-grip & rivets
+        fctx.fillStyle = 'rgba(255,255,255,0.065)';
         fctx.fillRect(gx + 6, gy + 6, 2, 2);
         fctx.fillRect(gx + tileW - 9, gy + 6, 2, 2);
         fctx.fillRect(gx + 6, gy + tileH - 9, 2, 2);
         fctx.fillRect(gx + tileW - 9, gy + tileH - 9, 2, 2);
+        fctx.fillStyle = 'rgba(255,255,255,0.025)';
+        fctx.fillRect(gx + tileW * 0.5 - 6, gy + tileH * 0.5 - 1, 12, 2);
       }
     }
 
-    // Center crucible insignia ring
+    // Center crucible insignia ring & floor stencil
     const cx = LOGICAL_WIDTH / 2;
     const cy = ARENA.y + ARENA.h / 2;
     fctx.strokeStyle = 'rgba(255, 123, 28, 0.14)';
@@ -1790,10 +1943,86 @@
     fctx.arc(cx, cy, 165, 0, Math.PI * 2);
     fctx.stroke();
 
-    // Inner steel rim border
-    fctx.strokeStyle = '#475569';
+    // Open grated floor lava trenches (cut transparent windows into floorBuffer so Layer 0 lava glows through!)
+    if (level.lavaGrates) {
+      for (const g of level.lavaGrates) {
+        fctx.clearRect(g.x, g.y, g.w, g.h);
+
+        // Iron grate crossbars over transparent lava opening
+        fctx.fillStyle = '#1b212a';
+        for (let bx = g.x + 12; bx < g.x + g.w; bx += 18) {
+          fctx.fillRect(bx, g.y, 4, g.h);
+        }
+        for (let by = g.y + 12; by < g.y + g.h; by += 18) {
+          fctx.fillRect(g.x, by, g.w, 4);
+        }
+
+        // Heavy beveled steel curb around grate
+        fctx.strokeStyle = '#475569';
+        fctx.lineWidth = 3;
+        fctx.strokeRect(g.x, g.y, g.w, g.h);
+        fctx.strokeStyle = 'rgba(255, 123, 28, 0.35)';
+        fctx.lineWidth = 1.5;
+        fctx.strokeRect(g.x - 2, g.y - 2, g.w + 4, g.h + 4);
+      }
+    }
+
+    // Cooling Slag Platforms (static raised basalt/steel pad base)
+    if (level.coolingPlatforms) {
+      for (const cp of level.coolingPlatforms) {
+        fctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+        fctx.fillRect(cp.x + 4, cp.y + 4, cp.w, cp.h);
+
+        const cpGrad = fctx.createLinearGradient(cp.x, cp.y, cp.x + cp.w, cp.y + cp.h);
+        cpGrad.addColorStop(0, '#2a3542');
+        cpGrad.addColorStop(1, '#1a222b');
+        fctx.fillStyle = cpGrad;
+        fctx.fillRect(cp.x, cp.y, cp.w, cp.h);
+
+        fctx.strokeStyle = '#526377';
+        fctx.lineWidth = 2;
+        fctx.strokeRect(cp.x, cp.y, cp.w, cp.h);
+        fctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+        fctx.lineWidth = 1.5;
+        fctx.strokeRect(cp.x + 5, cp.y + 5, cp.w - 10, cp.h - 10);
+
+        fctx.fillStyle = 'rgba(165, 243, 252, 0.45)';
+        fctx.font = 'bold 10px Consolas, monospace';
+        fctx.textAlign = 'center';
+        fctx.fillText(cp.label, cp.x + cp.w / 2, cp.y + cp.h - 10);
+      }
+    }
+
+    // Perimeter industrial steel wall & steam pipe conduits
+    fctx.strokeStyle = '#526173';
     fctx.lineWidth = 3;
     fctx.strokeRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+
+    // Wall-mounted steam pipe runs (Left, Right, Top)
+    fctx.fillStyle = '#334155';
+    fctx.fillRect(ARENA.x - 10, ARENA.y + 44, 8, ARENA.h - 88);
+    fctx.fillRect(ARENA.x + ARENA.w + 2, ARENA.y + 44, 8, ARENA.h - 88);
+    fctx.fillRect(ARENA.x + 80, ARENA.y - 10, ARENA.w - 160, 8);
+
+    // Pipe flange collars & brass valve mounts
+    fctx.fillStyle = '#d97706';
+    for (const fy of [ARENA.y + 130, ARENA.y + ARENA.h / 2, ARENA.y + ARENA.h - 130]) {
+      fctx.fillRect(ARENA.x - 12, fy - 4, 12, 8);
+      fctx.fillRect(ARENA.x + ARENA.w, fy - 4, 12, 8);
+    }
+    for (const fx of [ARENA.x + 260, LOGICAL_WIDTH / 2, ARENA.x + ARENA.w - 260]) {
+      fctx.fillRect(fx - 4, ARENA.y - 12, 8, 12);
+    }
+  }
+
+  function getFoundryParallax() {
+    const p = state.player;
+    const cx = LOGICAL_WIDTH / 2;
+    const cy = ARENA.y + ARENA.h / 2;
+    return {
+      x: clamp((p.x - cx) * 0.045, -24, 24),
+      y: clamp((p.y - cy) * 0.045, -16, 16)
+    };
   }
 
   function render() {
@@ -1818,16 +2047,22 @@
       return;
     }
 
-    renderArena(ctx, level);
+    const parallax = getFoundryParallax();
+
+    // Layered Canvas Rendering Pipeline
+    renderFoundrySubfloorParallax(ctx, level, parallax); // Layer 0: Parallax molten lava pools & deep beams
+    renderArena(ctx, level);                            // Layer 1: Pre-baked steel floor, walls, grates & cooling pads
+    renderFoundryAnimatedDetails(ctx, level);           // Layer 2: Conveyors, cooling veins, gauges, warning lights
     renderScorchMarks(ctx);
     renderHazards(ctx);
     renderPickups(ctx);
-    renderObstacles(ctx, level);
+    renderObstacles(ctx, level);                        // Layer 3: Large Autoclave Machines & Gameplay Entities
     renderEnemies(ctx);
     renderPlayer(ctx);
     renderProjectiles(ctx);
-    renderParticles(ctx);
+    renderParticles(ctx);                               // Animated sparks, smoke & shockwaves
     renderSweepers(ctx);
+    renderForegroundParallax(ctx, parallax);            // Layer 4: Overhead gantry parallax trusses
     renderLightingVignette(ctx, level);
 
     // Damage flash
@@ -1841,6 +2076,47 @@
     renderHUD(ctx, level);
     renderOverlays(ctx, level);
     renderCrosshair(ctx);
+
+    ctx.restore();
+  }
+
+  function renderFoundrySubfloorParallax(ctx, level, parallax) {
+    const t = state.timeElapsed;
+
+    // Deep molten cavern sub-floor beneath grates and outer moat
+    const lavaGrad = ctx.createLinearGradient(0, 68, 0, LOGICAL_HEIGHT - 44);
+    lavaGrad.addColorStop(0, '#5a1306');
+    lavaGrad.addColorStop(0.5, '#c2360a');
+    lavaGrad.addColorStop(1, '#6b1407');
+    ctx.fillStyle = lavaGrad;
+    ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+    ctx.save();
+    ctx.translate(-parallax.x, -parallax.y);
+
+    // Flowing molten magma ribbons visible through grates and outer lava channels
+    for (let row = 0; row < 6; row++) {
+      const baseY = 120 + row * 105;
+      ctx.fillStyle = row % 2 === 0 ? 'rgba(255, 138, 28, 0.52)' : 'rgba(251, 191, 36, 0.34)';
+      ctx.beginPath();
+      for (let x = -40; x <= LOGICAL_WIDTH + 40; x += 48) {
+        const wy = baseY + Math.sin(x * 0.015 + t * 1.6 + row) * 14;
+        if (x === -40) ctx.moveTo(x, wy);
+        else ctx.lineTo(x, wy);
+      }
+      for (let x = LOGICAL_WIDTH + 40; x >= -40; x -= 48) {
+        const wy = baseY + 34 + Math.cos(x * 0.015 - t * 1.2 + row) * 10;
+        ctx.lineTo(x, wy);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Deep sub-floor steel support girders (parallax depth)
+    ctx.fillStyle = 'rgba(12, 14, 18, 0.65)';
+    for (const bx of [220, 480, 790, 1060]) {
+      ctx.fillRect(bx, 50, 22, LOGICAL_HEIGHT);
+    }
 
     ctx.restore();
   }
@@ -1862,6 +2138,140 @@
     ctx.globalAlpha = 1;
   }
 
+  function renderFoundryAnimatedDetails(ctx, level) {
+    const t = state.timeElapsed;
+
+    // 1. Animated Conveyor Belts
+    if (level.conveyors) {
+      for (const cv of level.conveyors) {
+        ctx.fillStyle = '#12161c';
+        ctx.fillRect(cv.x, cv.y, cv.w, cv.h);
+
+        // Belt side steel rails
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(cv.x, cv.y, cv.w, cv.h);
+
+        // Scrolling metallic treads & directional chevrons
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cv.x + 2, cv.y + 2, cv.w - 4, cv.h - 4);
+        ctx.clip();
+
+        const spacing = 26;
+        const offset = (t * cv.speed) % spacing;
+
+        if (cv.dirX !== 0) {
+          ctx.strokeStyle = 'rgba(242, 183, 5, 0.38)';
+          ctx.lineWidth = 2;
+          const startX = cv.x - spacing + (cv.dirX > 0 ? offset : -offset);
+          for (let sx = startX; sx < cv.x + cv.w + spacing; sx += spacing) {
+            const tip = cv.dirX > 0 ? 7 : -7;
+            ctx.beginPath();
+            ctx.moveTo(sx - tip, cv.y + 7);
+            ctx.lineTo(sx + tip, cv.y + cv.h / 2);
+            ctx.lineTo(sx - tip, cv.y + cv.h - 7);
+            ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = 'rgba(242, 183, 5, 0.38)';
+          ctx.lineWidth = 2;
+          const startY = cv.y - spacing + (cv.dirY > 0 ? offset : -offset);
+          for (let sy = startY; sy < cv.y + cv.h + spacing; sy += spacing) {
+            const tip = cv.dirY > 0 ? 7 : -7;
+            ctx.beginPath();
+            ctx.moveTo(cv.x + 7, sy - tip);
+            ctx.lineTo(cv.x + cv.w / 2, sy + tip);
+            ctx.lineTo(cv.x + cv.w - 7, sy - tip);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+
+        // End drive rollers
+        ctx.fillStyle = '#475569';
+        if (cv.dirX !== 0) {
+          ctx.fillRect(cv.x - 3, cv.y + 3, 6, cv.h - 6);
+          ctx.fillRect(cv.x + cv.w - 3, cv.y + 3, 6, cv.h - 6);
+        } else {
+          ctx.fillRect(cv.x + 3, cv.y - 3, cv.w - 6, 6);
+          ctx.fillRect(cv.x + 3, cv.y + cv.h - 3, cv.w - 6, 6);
+        }
+      }
+    }
+
+    // 2. Cooling Slag Platforms glowing thermal vents
+    if (level.coolingPlatforms) {
+      const coolPulse = 0.45 + 0.25 * Math.sin(t * 2.8);
+      for (const cp of level.coolingPlatforms) {
+        ctx.strokeStyle = `rgba(34, 211, 238, ${coolPulse})`;
+        ctx.lineWidth = 2;
+        for (let vx = cp.x + 18; vx < cp.x + cp.w - 14; vx += 18) {
+          ctx.beginPath();
+          ctx.moveTo(vx, cp.y + 14);
+          ctx.lineTo(vx, cp.y + cp.h - 22);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 3. Wall-Mounted Pressure Gauges (react dynamically to cycle pressure)
+    const pressureRatio = clamp(1 - state.levelTimeRemaining / Math.max(1, level.duration), 0, 1);
+    const gaugeCoords = [
+      { x: ARENA.x + 180, y: ARENA.y - 6 },
+      { x: ARENA.x + ARENA.w - 180, y: ARENA.y - 6 },
+      { x: ARENA.x - 6, y: ARENA.y + 180 },
+      { x: ARENA.x + ARENA.w + 6, y: ARENA.y + 180 }
+    ];
+    for (const g of gaugeCoords) {
+      ctx.fillStyle = '#0b0f14';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const needleAngle = -Math.PI * 0.8 + pressureRatio * Math.PI * 1.4 + Math.sin(t * 14 + g.x) * 0.08;
+      ctx.strokeStyle = pressureRatio > 0.72 ? '#ff3b2f' : '#fbbf24';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(g.x, g.y);
+      ctx.lineTo(g.x + Math.cos(needleAngle) * 8, g.y + Math.sin(needleAngle) * 8);
+      ctx.stroke();
+    }
+
+    // 4. Corner Warning Lights & Light Cones
+    const corners = [
+      { x: ARENA.x + 6, y: ARENA.y + 6, baseAngle: Math.PI * 0.25 },
+      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + 6, baseAngle: Math.PI * 0.75 },
+      { x: ARENA.x + 6, y: ARENA.y + ARENA.h - 6, baseAngle: -Math.PI * 0.25 },
+      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + ARENA.h - 6, baseAngle: -Math.PI * 0.75 }
+    ];
+    const alertFast = state.levelTimeRemaining <= 12;
+    const beaconSpeed = alertFast ? 6.5 : 2.6;
+    for (let i = 0; i < corners.length; i++) {
+      const c = corners[i];
+      const glowAlpha = 0.28 + 0.24 * Math.sin(t * beaconSpeed + i * 1.5);
+      const lightColor = alertFast ? '255, 42, 58' : '255, 123, 28';
+
+      // Soft floor pool cone
+      const coneGrad = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 82);
+      coneGrad.addColorStop(0, `rgba(${lightColor}, ${glowAlpha})`);
+      coneGrad.addColorStop(1, `rgba(${lightColor}, 0)`);
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 82, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Beacon dome
+      ctx.fillStyle = `rgb(${lightColor})`;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   function renderScorchMarks(ctx) {
     for (const s of state.scorchMarks) {
       const grad = ctx.createRadialGradient(s.x, s.y, 2, s.x, s.y, s.radius);
@@ -1875,34 +2285,78 @@
   }
 
   function renderObstacles(ctx, level) {
+    const t = state.timeElapsed;
     for (const ob of level.obstacles) {
-      // Drop shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-      ctx.fillRect(ob.x + 5, ob.y + 6, ob.w, ob.h);
+      const cx = ob.x + ob.w / 2;
+      const cy = ob.y + ob.h / 2;
 
-      // Steel housing body
+      // Drop shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+      ctx.fillRect(ob.x + 6, ob.y + 7, ob.w, ob.h);
+
+      // Large Autoclave Machine chassis base
       const grad = ctx.createLinearGradient(ob.x, ob.y, ob.x + ob.w, ob.y + ob.h);
-      grad.addColorStop(0, '#36414f');
-      grad.addColorStop(1, '#1a2028');
+      grad.addColorStop(0, '#3b4756');
+      grad.addColorStop(1, '#181e26');
       ctx.fillStyle = grad;
       ctx.fillRect(ob.x, ob.y, ob.w, ob.h);
 
-      // Bevel & hazard frame
+      // Top/bottom cooling radiator fins
+      ctx.fillStyle = '#0f141a';
+      for (let fx = ob.x + 10; fx < ob.x + ob.w - 10; fx += 10) {
+        ctx.fillRect(fx, ob.y + 3, 5, 6);
+        ctx.fillRect(fx, ob.y + ob.h - 9, 5, 6);
+      }
+
+      // Outer steel bevel & hazard border
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 2;
       ctx.strokeRect(ob.x, ob.y, ob.w, ob.h);
 
-      ctx.strokeStyle = 'rgba(242, 183, 5, 0.45)';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(ob.x + 6, ob.y + 6, ob.w - 12, ob.h - 12);
+      // Side exhaust manifold pipes
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(ob.x - 4, cy - 10, 5, 20);
+      ctx.fillRect(ob.x + ob.w - 1, cy - 10, 5, 20);
 
-      // Industrial stencil label
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.48)';
-      ctx.font = 'bold 11px Consolas, monospace';
+      // Pressurized cylindrical autoclave hatch & bolted ring
+      const hatchR = Math.min(ob.w, ob.h) * 0.26;
+      ctx.fillStyle = '#1e2530';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, hatchR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Animated magma/plasma core sight-glass
+      const corePulse = 0.65 + 0.35 * Math.sin(t * 3.8 + ob.x);
+      const coreGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, hatchR * 0.58);
+      coreGrad.addColorStop(0, '#fef08a');
+      coreGrad.addColorStop(0.55, `rgba(255, 110, 20, ${corePulse})`);
+      coreGrad.addColorStop(1, 'rgba(153, 27, 27, 0.85)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, hatchR * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Industrial stencil nameplate
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
+      ctx.font = 'bold 9.5px Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(ob.label, ob.x + ob.w / 2, ob.y + ob.h / 2);
+      ctx.fillText(ob.label, cx, ob.y + ob.h - 11);
+      ctx.textBaseline = 'alphabetic';
     }
+  }
+
+  function renderForegroundParallax(ctx, parallax) {
+    // Subtle high-altitude overhead steel gantry beams along outer margins
+    ctx.save();
+    ctx.translate(parallax.x * 1.45, parallax.y * 1.45);
+    ctx.fillStyle = 'rgba(8, 11, 15, 0.32)';
+    ctx.fillRect(-30, 68, 52, LOGICAL_HEIGHT - 112);
+    ctx.fillRect(LOGICAL_WIDTH - 22, 68, 52, LOGICAL_HEIGHT - 112);
+    ctx.restore();
   }
 
   function renderHazards(ctx) {
@@ -1945,14 +2399,17 @@
 
   function renderSweepers(ctx) {
     for (const sw of state.sweepers) {
-      // Emitter hub
-      ctx.fillStyle = '#1f2937';
-      ctx.beginPath();
-      ctx.arc(sw.cx, sw.cy, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = sw.phase === 'active' ? '#ff3b2f' : '#64748b';
+      // Sweeper emitter hub ring (keeps autoclave core visible underneath)
+      ctx.strokeStyle = sw.phase === 'active' ? '#ff3b2f' : '#94a3b8';
       ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sw.cx, sw.cy, 15, 0, Math.PI * 2);
       ctx.stroke();
+
+      ctx.fillStyle = sw.phase === 'active' ? '#ffedd5' : '#ff7b1c';
+      ctx.beginPath();
+      ctx.arc(sw.cx, sw.cy, 5, 0, Math.PI * 2);
+      ctx.fill();
 
       if (sw.phase === 'rest') continue;
 
@@ -2219,6 +2676,11 @@
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (pt.kind === 'smoke') {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.fillStyle = pt.color;
         ctx.beginPath();
@@ -3165,6 +3627,10 @@
 
   function clamp(val, min, max) {
     return Math.max(min, Math.min(max, val));
+  }
+
+  function pointInRect(px, py, rect) {
+    return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
   }
 
   function lerp(a, b, t) {
