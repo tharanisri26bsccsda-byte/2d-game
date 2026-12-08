@@ -40,8 +40,9 @@
       id: 1,
       code: 'SECTOR 01',
       name: 'SLAG BASIN',
-      subtitle: 'Contain initial ember swarm & stabilize basin vents',
-      duration: 40,
+      subtitle: 'Contain initial ember swarm & sterilize 3 sealed trays',
+      duration: 45,
+      targetTrays: 3,
       spawnIntervalStart: 1.55,
       spawnIntervalEnd: 0.85,
       maxEnemies: 14,
@@ -86,8 +87,9 @@
       id: 2,
       code: 'SECTOR 02',
       name: 'PRESSURIZED MANIFOLD',
-      subtitle: 'Armored walkers & volatile canisters online — watch rotating igniter',
-      duration: 50,
+      subtitle: 'Armored walkers & volatile canisters — sterilize 4 sealed trays',
+      duration: 55,
+      targetTrays: 4,
       spawnIntervalStart: 1.35,
       spawnIntervalEnd: 0.72,
       maxEnemies: 18,
@@ -144,8 +146,9 @@
       id: 3,
       code: 'SECTOR 03',
       name: 'CORE AUTOCLAVE',
-      subtitle: 'Critical overpressure — survive dual thermal sweepers & mortar siege',
-      duration: 60,
+      subtitle: 'Critical overpressure — sterilize 5 sealed trays under siege',
+      duration: 65,
+      targetTrays: 5,
       spawnIntervalStart: 1.15,
       spawnIntervalEnd: 0.58,
       maxEnemies: 22,
@@ -274,10 +277,13 @@
       machinery: [],
       valves: [],
       mainAutoclave: {
-        pressure: 20,
+        pressure: 48,
+        displayPressure: 48,
         doorOpen: 0,
         ventTimer: 0,
-        surgeFlash: 0
+        surgeFlash: 0,
+        traysSterilized: 0,
+        trayProgress: 0
       },
       particles: [],
       scorchMarks: [],
@@ -778,10 +784,13 @@
       { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
     ];
     state.mainAutoclave = {
-      pressure: 18,
+      pressure: 48,
+      displayPressure: 48,
       doorOpen: 0,
       ventTimer: 0,
-      surgeFlash: 0
+      surgeFlash: 0,
+      traysSterilized: 0,
+      trayProgress: 0
     };
     state.particles = [];
     state.scorchMarks = [];
@@ -890,27 +899,24 @@
     }
   }
 
+  function getPressureZone(pressure) {
+    if (pressure < 35) return 'LOW';
+    if (pressure < 75) return 'SAFE';
+    return 'DANGER';
+  }
+
   function updateLevelProgression(dt, level) {
-    state.levelTimeRemaining -= dt;
-    if (state.levelTimeRemaining <= 0) {
-      state.levelTimeRemaining = 0;
-      state.score += 500 * level.id;
-      playSfx('clear');
-      if (state.levelIndex + 1 >= LEVELS.length) {
-        setGameState(GAME_STATES.VICTORY);
-      } else {
-        setGameState(GAME_STATES.LEVEL_COMPLETE);
-      }
-      return;
+    if (state.levelTimeRemaining > 0) {
+      state.levelTimeRemaining = Math.max(0, state.levelTimeRemaining - dt);
     }
 
-    const progress = 1 - state.levelTimeRemaining / level.duration;
+    const progress = clamp(1 - state.levelTimeRemaining / Math.max(1, level.duration), 0, 1);
 
     // Enemy wave spawning
     state.spawnTimer -= dt;
     if (state.spawnTimer <= 0) {
       const interval = lerp(level.spawnIntervalStart, level.spawnIntervalEnd, progress);
-      state.spawnTimer = interval;
+      state.spawnTimer = state.levelTimeRemaining <= 0 ? interval * 0.85 : interval;
       if (state.enemies.length < level.maxEnemies) {
         spawnEnemyForLevel(level);
       }
@@ -1095,11 +1101,12 @@
       }
     }
 
-    // Simulate central Main Molten-Slag Autoclave chamber (connected to open steam valves)
+    // Simulate central Main Molten-Slag Autoclave chamber (connected to open steam valves & tray sterilization)
     const ac = state.mainAutoclave;
     const mainMachine = state.machinery.find((m) => m.isMainAutoclave);
     if (ac && mainMachine) {
       if (ac.surgeFlash > 0) ac.surgeFlash = Math.max(0, ac.surgeFlash - dt * 2.0);
+      ac.displayPressure = lerp(ac.displayPressure, ac.pressure, Math.min(1, dt * 8));
 
       if (ac.ventTimer > 0) {
         ac.ventTimer -= dt;
@@ -1126,13 +1133,47 @@
         }
       } else {
         ac.doorOpen = lerp(ac.doorOpen, 0, Math.min(1, dt * 6));
-        // Open steam valves actively relieve chamber pressure buildup
-        const baseRate = 4.5 + level.id * 1.1;
-        const effectiveRate = Math.max(-2.6, baseRate - openValveCount * 2.7);
+        // Balanced pressure curve: rises gently, open valves relieve pressure smoothly
+        const baseRate = 3.2 + level.id * 0.7;
+        const effectiveRate = Math.max(-2.8, baseRate - openValveCount * 2.8);
         ac.pressure = clamp(ac.pressure + effectiveRate * dt, 0, 100);
 
         if (ac.pressure >= 100) {
           triggerAutoclaveOverpressure(mainMachine, ac);
+        }
+      }
+
+      // Sterilize sealed trays while pressure stays inside the SAFE pressure zone (35% - 75%)
+      const zone = getPressureZone(ac.pressure);
+      const targetTrays = level.targetTrays || 3;
+      if (zone === 'SAFE' && ac.traysSterilized < targetTrays) {
+        const trayDuration = 6.0;
+        ac.trayProgress += dt / trayDuration;
+        if (ac.trayProgress >= 1) {
+          ac.trayProgress -= 1;
+          ac.traysSterilized += 1;
+          state.score += 250;
+          state.player.hp = Math.min(state.player.maxHp, state.player.hp + 8);
+          playSfx('pickup');
+          spawnShockwave(mainMachine.x + mainMachine.w / 2, mainMachine.y + mainMachine.h / 2, 120, '#10b981');
+          spawnFloatingText(
+            mainMachine.x + mainMachine.w / 2,
+            mainMachine.y - 26,
+            `TRAY ${ac.traysSterilized}/${targetTrays} STERILIZED! +250`,
+            '#34d399'
+          );
+
+          if (ac.traysSterilized >= targetTrays) {
+            const timeBonus = Math.ceil(state.levelTimeRemaining) * 10;
+            state.score += 500 * level.id + timeBonus;
+            playSfx('clear');
+            if (state.levelIndex + 1 >= LEVELS.length) {
+              setGameState(GAME_STATES.VICTORY);
+            } else {
+              setGameState(GAME_STATES.LEVEL_COMPLETE);
+            }
+            return;
+          }
         }
       }
     }
@@ -1182,7 +1223,7 @@
 
     // Directly relieve Main Autoclave pressure and cool worker nozzle
     if (state.mainAutoclave) {
-      state.mainAutoclave.pressure = Math.max(0, state.mainAutoclave.pressure - 18);
+      state.mainAutoclave.pressure = Math.max(5, state.mainAutoclave.pressure - 15);
     }
     p.workTimer = 0.38;
     p.heat = Math.max(0, p.heat - 25);
@@ -1190,19 +1231,16 @@
       p.overheated = false;
       p.overheatTimer = 0;
     }
-    if (state.levelTimeRemaining > 1.0) {
-      state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 1.5);
-    }
 
     playSfx('valve');
     addCameraShake(3.5);
     spawnShockwave(valve.x, valve.y, 72, '#22d3ee');
     spawnBurst(valve.x, valve.y, 12, '#a5f3fc', 145);
-    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN! -18% PRESS`, '#22d3ee');
+    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN! -15% PRESS`, '#22d3ee');
   }
 
   function triggerAutoclaveOverpressure(machine, ac) {
-    ac.pressure = 55;
+    ac.pressure = 72;
     ac.surgeFlash = 1.0;
     const cx = machine.x + machine.w / 2;
     const cy = machine.y + machine.h / 2;
@@ -1252,32 +1290,42 @@
 
     if (machine.isMainAutoclave) {
       const ac = state.mainAutoclave;
-      ac.pressure = Math.max(0, ac.pressure - 58);
-      ac.ventTimer = 2.2;
+      const isLow = ac.pressure < 35;
 
-      p.workTimer = 0.48;
-      p.heat = 0;
-      p.overheated = false;
-      p.overheatTimer = 0;
-      p.hp = Math.min(p.maxHp, p.hp + 15);
-      state.score += 300;
-      if (state.levelTimeRemaining > 1.0) {
-        state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 4.0);
-      }
+      if (isLow) {
+        ac.pressure = Math.min(62, ac.pressure + 26);
+        p.workTimer = 0.45;
+        state.score += 180;
+        playSfx('vent');
+        addCameraShake(4);
+        spawnShockwave(cx, cy, 130, '#f59e0b');
+        spawnBurst(cx, cy, 16, '#fbbf24', 170);
+        spawnFloatingText(cx, machine.y - 22, 'CHAMBER PRESSURIZED! +26%', '#fbbf24');
+      } else {
+        ac.pressure = Math.max(38, ac.pressure - 34);
+        ac.ventTimer = 2.0;
 
-      playSfx('vent');
-      addCameraShake(6);
-      spawnShockwave(cx, cy, 155, '#22d3ee');
-      spawnBurst(cx, cy, 20, '#67e8f9', 200);
-      spawnFloatingText(cx, machine.y - 22, 'CHAMBER STABILIZED! +15 HULL / -4s', '#22d3ee');
+        p.workTimer = 0.48;
+        p.heat = 0;
+        p.overheated = false;
+        p.overheatTimer = 0;
+        p.hp = Math.min(p.maxHp, p.hp + 12);
+        state.score += 240;
 
-      for (const e of state.enemies) {
-        const dist = Math.hypot(e.x - cx, e.y - cy);
-        if (dist < 155 && dist > 0.01) {
-          const push = (1 - dist / 155) * 420;
-          e.vx += ((e.x - cx) / dist) * push;
-          e.vy += ((e.y - cy) / dist) * push;
-          e.hp -= 28;
+        playSfx('vent');
+        addCameraShake(6);
+        spawnShockwave(cx, cy, 155, '#22d3ee');
+        spawnBurst(cx, cy, 20, '#67e8f9', 200);
+        spawnFloatingText(cx, machine.y - 22, 'PRESSURE BALANCED! +12 HULL', '#22d3ee');
+
+        for (const e of state.enemies) {
+          const dist = Math.hypot(e.x - cx, e.y - cy);
+          if (dist < 155 && dist > 0.01) {
+            const push = (1 - dist / 155) * 420;
+            e.vx += ((e.x - cx) / dist) * push;
+            e.vy += ((e.y - cy) / dist) * push;
+            e.hp -= 28;
+          }
         }
       }
       return;
@@ -2455,6 +2503,7 @@
     }
 
     renderHUD(ctx, level);
+    renderPressureWarningFeedback(ctx, level);
     renderOverlays(ctx, level);
     renderCrosshair(ctx);
 
@@ -2596,8 +2645,9 @@
       }
     }
 
-    // 3. Wall-Mounted Pressure Gauges (react dynamically to cycle pressure)
-    const pressureRatio = clamp(1 - state.levelTimeRemaining / Math.max(1, level.duration), 0, 1);
+    // 3. Wall-Mounted Pressure Gauges (3-zone arcs + animated pressure needle)
+    const acPressure = state.mainAutoclave ? state.mainAutoclave.displayPressure : 48;
+    const pZone = getPressureZone(state.mainAutoclave ? state.mainAutoclave.pressure : 48);
     const gaugeCoords = [
       { x: ARENA.x + 180, y: ARENA.y - 6 },
       { x: ARENA.x + ARENA.w - 180, y: ARENA.y - 6 },
@@ -2605,36 +2655,25 @@
       { x: ARENA.x + ARENA.w + 6, y: ARENA.y + 180 }
     ];
     for (const g of gaugeCoords) {
-      ctx.fillStyle = '#0b0f14';
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(g.x, g.y, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      const needleAngle = -Math.PI * 0.8 + pressureRatio * Math.PI * 1.4 + Math.sin(t * 14 + g.x) * 0.08;
-      ctx.strokeStyle = pressureRatio > 0.72 ? '#ff3b2f' : '#fbbf24';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(g.x, g.y);
-      ctx.lineTo(g.x + Math.cos(needleAngle) * 8, g.y + Math.sin(needleAngle) * 8);
-      ctx.stroke();
+      drawCircularPressureGauge(ctx, g.x, g.y, 11, acPressure, g.x);
     }
 
-    // 4. Corner Warning Lights & Light Cones
+    // 4. Corner Warning Lights & Light Cones (react to 3-zone pressure + cycle end)
     const corners = [
-      { x: ARENA.x + 6, y: ARENA.y + 6, baseAngle: Math.PI * 0.25 },
-      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + 6, baseAngle: Math.PI * 0.75 },
-      { x: ARENA.x + 6, y: ARENA.y + ARENA.h - 6, baseAngle: -Math.PI * 0.25 },
-      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + ARENA.h - 6, baseAngle: -Math.PI * 0.75 }
+      { x: ARENA.x + 6, y: ARENA.y + 6 },
+      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + 6 },
+      { x: ARENA.x + 6, y: ARENA.y + ARENA.h - 6 },
+      { x: ARENA.x + ARENA.w - 6, y: ARENA.y + ARENA.h - 6 }
     ];
-    const alertFast = state.levelTimeRemaining <= 12;
-    const beaconSpeed = alertFast ? 6.5 : 2.6;
+    const dangerHigh = pZone === 'DANGER';
+    const dangerLow = (state.mainAutoclave ? state.mainAutoclave.pressure : 48) < 20;
+    const alertFast = dangerHigh || state.levelTimeRemaining <= 10;
+    const beaconSpeed = alertFast ? 8.5 : dangerLow ? 4.8 : 2.2;
+    const lightColor = dangerHigh ? '255, 42, 58' : dangerLow ? '56, 189, 248' : pZone === 'SAFE' ? '16, 185, 129' : '245, 158, 11';
+
     for (let i = 0; i < corners.length; i++) {
       const c = corners[i];
-      const glowAlpha = 0.28 + 0.24 * Math.sin(t * beaconSpeed + i * 1.5);
-      const lightColor = alertFast ? '255, 42, 58' : '255, 123, 28';
+      const glowAlpha = 0.25 + 0.25 * Math.sin(t * beaconSpeed + i * 1.5);
 
       // Soft floor pool cone
       const coneGrad = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 82);
@@ -2651,6 +2690,55 @@
       ctx.arc(c.x, c.y, 5, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  function drawCircularPressureGauge(ctx, gx, gy, radius, pressure, seed) {
+    const t = state.timeElapsed;
+    const ratio = clamp(pressure / 100, 0, 1);
+    const zone = getPressureZone(pressure);
+    const startA = Math.PI * 0.75;
+    const sweepA = Math.PI * 1.5;
+
+    ctx.fillStyle = '#090c10';
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(gx, gy, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 3 colored pressure zone arcs (Low: 0-35%, Safe: 35-75%, Danger: 75-100%)
+    const arcR = radius - 3.2;
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(gx, gy, arcR, startA, startA + sweepA * 0.35);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#10b981';
+    ctx.beginPath();
+    ctx.arc(gx, gy, arcR, startA + sweepA * 0.35, startA + sweepA * 0.75);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(gx, gy, arcR, startA + sweepA * 0.75, startA + sweepA);
+    ctx.stroke();
+
+    // Animated pressure gauge needle with subtle mechanical flutter
+    const flutter = Math.sin(t * 16 + seed) * 0.045;
+    const needleAngle = startA + ratio * sweepA + flutter;
+    ctx.strokeStyle = zone === 'DANGER' ? '#ff3b2f' : zone === 'SAFE' ? '#34d399' : '#fbbf24';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(gx + Math.cos(needleAngle) * (radius - 2.8), gy + Math.sin(needleAngle) * (radius - 2.8));
+    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(gx, gy, 1.8, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   function renderScorchMarks(ctx) {
@@ -2958,38 +3046,18 @@
     ctx.roundRect(bayX, bayY, bayW, bayH, 6);
     ctx.stroke();
 
-    // 6. Analog Pressure Gauge (Upper-Left of Chamber)
-    const gx = x + 22;
-    const gy = y + 18;
-    ctx.fillStyle = '#090c10';
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(gx, gy, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    // 6. Analog 3-Zone Pressure Gauge (Upper-Left of Chamber)
+    drawCircularPressureGauge(ctx, x + 22, y + 18, 12.5, ac.displayPressure, x);
 
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(gx, gy, 8.5, -0.3, 0.8);
-    ctx.stroke();
-
-    const needleAngle = -Math.PI * 0.8 + pressureRatio * Math.PI * 1.4 + Math.sin(t * 16) * 0.06;
-    ctx.strokeStyle = critical ? '#ff3b2f' : '#fbbf24';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(gx, gy);
-    ctx.lineTo(gx + Math.cos(needleAngle) * 8.5, gy + Math.sin(needleAngle) * 8.5);
-    ctx.stroke();
-
-    // 7. Warning Lights (Top Corners — Amber -> Rapid Crimson Strobe)
-    const strobeSpeed = critical ? 11 : 3.2;
+    // 7. Warning Lights (Top Corners — Emerald Safe / Amber-Blue Low / Crimson Danger)
+    const pZone = getPressureZone(ac.pressure);
+    const lowCrit = ac.pressure < 20;
+    const strobeSpeed = critical ? 11 : lowCrit ? 6 : 2.5;
+    const lightRgb = critical ? '255, 42, 58' : pZone === 'LOW' ? '56, 189, 248' : '16, 185, 129';
     for (let li = 0; li < 2; li++) {
       const lx = li === 0 ? x + w - 26 : x + w - 12;
       const ly = y + 15;
-      const on = Math.sin(t * strobeSpeed + li * Math.PI) > 0;
-      const lightRgb = critical ? '255, 42, 58' : '255, 145, 28';
+      const on = Math.sin(t * strobeSpeed + li * Math.PI) > (pZone === 'SAFE' ? -0.5 : 0);
 
       if (on) {
         const lGlow = ctx.createRadialGradient(lx, ly, 1, lx, ly, 16);
@@ -3000,47 +3068,48 @@
         ctx.arc(lx, ly, 16, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.fillStyle = on ? `rgb(${lightRgb})` : '#3b1510';
+      ctx.fillStyle = on ? `rgb(${lightRgb})` : '#1e293b';
       ctx.beginPath();
       ctx.arc(lx, ly, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 8. Interactive Control Panel (Front Apron Console)
+    // 8. Interactive Control Panel (Front Apron Console: 3-zone pressure + tray sterilization LED)
     const cpX = x + 16;
     const cpY = y + h - 30;
     const cpW = w - 32;
     const cpH = 22;
 
     ctx.fillStyle = '#0c1118';
-    ctx.strokeStyle = isNearest ? '#22d3ee' : '#475569';
+    ctx.strokeStyle = isNearest ? '#22d3ee' : pZone === 'SAFE' ? '#10b981' : '#475569';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.roundRect(cpX, cpY, cpW, cpH, 4);
     ctx.fill();
     ctx.stroke();
 
-    // Pressure LED bar on control panel
+    // Sealed Tray Sterilization progress bar on control panel
     const barW = cpW - 44;
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(cpX + 8, cpY + 7, barW, 8);
-    ctx.fillStyle = critical ? '#ff3b2f' : pressureRatio > 0.45 ? '#f59e0b' : '#22d3ee';
-    ctx.fillRect(cpX + 8, cpY + 7, barW * pressureRatio, 8);
+    ctx.fillStyle = pZone === 'SAFE' ? '#10b981' : critical ? '#ff3b2f' : '#38bdf8';
+    ctx.fillRect(cpX + 8, cpY + 7, barW * clamp(ac.trayProgress, 0, 1), 8);
 
     // Control panel readiness LED buttons
     ctx.fillStyle = isReady ? '#22d3ee' : '#64748b';
     ctx.fillRect(cpX + cpW - 28, cpY + 6, 8, 10);
-    ctx.fillStyle = isReady ? '#facc15' : '#475569';
+    ctx.fillStyle = pZone === 'SAFE' ? '#10b981' : critical ? '#ff3b2f' : '#facc15';
     ctx.fillRect(cpX + cpW - 16, cpY + 6, 8, 10);
 
     // Interactive [E] prompt above Main Autoclave
     if (isNearest) {
-      const badgeW = isReady ? 148 : 112;
+      const isLow = ac.pressure < 35;
+      const badgeW = isReady ? 162 : 112;
       const badgeH = 24;
       const bx = cx - badgeW / 2;
       const by = y - 34;
-      const label = isReady ? '[E] STABILIZE CORE' : `VENTING ${Math.ceil(ob.cooldown)}s`;
-      const accent = isReady ? '#22d3ee' : '#94a3b8';
+      const label = isReady ? (isLow ? '[E] BOOST PRESSURE' : '[E] STABILIZE CORE') : `VENTING ${Math.ceil(ob.cooldown)}s`;
+      const accent = isReady ? (isLow ? '#fbbf24' : '#22d3ee') : '#94a3b8';
 
       state.uiButtons.push({
         id: `machinery_btn_${ob.index}`,
@@ -3699,25 +3768,19 @@
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
     drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
 
-    // Main Autoclave Core Pressure Gauge & Valve Activation Counter (Left-Center)
+    // 3-Zone Pressure Meter (LOW / SAFE / DANGER) + Sealed Tray Sterilization Bar
     const ac = state.mainAutoclave;
     if (ac) {
-      const acColor = ac.pressure >= 75 ? '#ff2a3a' : ac.pressure >= 45 ? '#f59e0b' : '#22d3ee';
-      drawGauge(ctx, 278, 14, 182, 20, ac.pressure / 100, acColor, `CORE PRESSURE ${Math.round(ac.pressure)}%`);
+      drawThreeZonePressureMeter(ctx, 274, 11, 192, 23, ac.displayPressure, ac.pressure);
 
-      const openCount = state.valves ? state.valves.filter((v) => v.openTimer > 0).length : 0;
-      ctx.fillStyle = '#090c10';
-      ctx.fillRect(278, 41, 182, 15);
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(278, 41, 182, 15);
-      ctx.textAlign = 'left';
-      ctx.font = 'bold 10.5px Consolas, monospace';
-      ctx.fillStyle = '#22d3ee';
-      ctx.fillText(`VALVES TURNED: ${state.valvesActivated}`, 284, 52);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = openCount > 0 ? '#34d399' : '#94a3b8';
-      ctx.fillText(`${openCount}/4 OPEN`, 454, 52);
+      const targetTrays = level.targetTrays || 3;
+      const zone = getPressureZone(ac.pressure);
+      const trayText =
+        zone === 'SAFE'
+          ? `TRAYS ${ac.traysSterilized}/${targetTrays}  STERILIZING`
+          : `TRAYS ${ac.traysSterilized}/${targetTrays}  PAUSED (${zone})`;
+      const trayColor = zone === 'SAFE' ? '#10b981' : zone === 'DANGER' ? '#ef4444' : '#38bdf8';
+      drawGauge(ctx, 274, 39, 192, 18, ac.trayProgress, trayColor, trayText);
     }
 
     // Center Sector & Cycle Timer Plaque
@@ -3734,15 +3797,16 @@
     ctx.font = 'bold 12px Consolas, monospace';
     ctx.fillText(`${level.code} // ${level.name}`, LOGICAL_WIDTH / 2, 24);
 
-    ctx.fillStyle = state.levelTimeRemaining <= 10 ? '#ff4d2e' : '#f8fafc';
-    ctx.font = 'bold 22px Consolas, monospace';
-    ctx.fillText(`CYCLE ${formatTimer(state.levelTimeRemaining)}`, LOGICAL_WIDTH / 2, 48);
+    const isOvertime = state.levelTimeRemaining <= 0;
+    ctx.fillStyle = isOvertime || state.levelTimeRemaining <= 10 ? '#ff4d2e' : '#f8fafc';
+    ctx.font = 'bold 21px Consolas, monospace';
+    ctx.fillText(isOvertime ? 'OVERTIME — FINISH TRAYS' : `CYCLE ${formatTimer(state.levelTimeRemaining)}`, LOGICAL_WIDTH / 2, 48);
 
-    // Score & Combo (Right-Center)
+    // Score, Combo & Valve Activation Counter (Right-Center)
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#22d3ee';
     ctx.font = 'bold 11px Consolas, monospace';
-    ctx.fillText(`BEST ${state.highScore}`, 1010, 23);
+    ctx.fillText(`VALVES: ${state.valvesActivated}   |   BEST ${state.highScore}`, 1014, 23);
 
     ctx.fillStyle = '#fbbf24';
     ctx.font = 'bold 21px Consolas, monospace';
@@ -3793,6 +3857,102 @@
     ctx.fillStyle = '#94a3b8';
     ctx.font = '11.5px Consolas, monospace';
     ctx.fillText('WASD/ARROWS: MOVE  |  MOUSE + LMB: AIM & FIRE  |  E: INTERACT  |  SPACE/RMB: DASH  |  P/ESC: PAUSE  |  M: MUTE', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
+  }
+
+  function drawThreeZonePressureMeter(ctx, x, y, w, h, displayPressure, actualPressure) {
+    const zone = getPressureZone(actualPressure);
+    const ratio = clamp(displayPressure / 100, 0, 1);
+
+    ctx.fillStyle = '#090c10';
+    ctx.fillRect(x, y, w, h);
+
+    // Three Pressure Zones: Low (0-35%), Safe (35-75%), Danger (75-100%)
+    const lowW = (w - 4) * 0.35;
+    const safeW = (w - 4) * 0.40;
+    const dangerW = (w - 4) * 0.25;
+
+    ctx.fillStyle = zone === 'LOW' ? 'rgba(56, 189, 248, 0.55)' : 'rgba(56, 189, 248, 0.22)';
+    ctx.fillRect(x + 2, y + 2, lowW, h - 4);
+
+    ctx.fillStyle = zone === 'SAFE' ? 'rgba(16, 185, 129, 0.62)' : 'rgba(16, 185, 129, 0.24)';
+    ctx.fillRect(x + 2 + lowW, y + 2, safeW, h - 4);
+
+    ctx.fillStyle = zone === 'DANGER' ? 'rgba(239, 68, 68, 0.68)' : 'rgba(239, 68, 68, 0.24)';
+    ctx.fillRect(x + 2 + lowW + safeW, y + 2, dangerW, h - 4);
+
+    // Zone divider ticks
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(x + 2 + lowW - 0.5, y + 2, 1.5, h - 4);
+    ctx.fillRect(x + 2 + lowW + safeW - 0.5, y + 2, 1.5, h - 4);
+
+    // Animated pressure meter needle
+    const needleX = x + 2 + (w - 4) * ratio;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(needleX - 1.5, y, 3, h);
+    ctx.beginPath();
+    ctx.moveTo(needleX - 4, y - 2);
+    ctx.lineTo(needleX + 4, y - 2);
+    ctx.lineTo(needleX, y + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = zone === 'DANGER' ? '#ef4444' : zone === 'SAFE' ? '#10b981' : '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+
+    // Crisp label
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(6, 10, 14, 0.9)';
+    const label = `PRESSURE ${Math.round(actualPressure)}% [${zone}]`;
+    ctx.strokeText(label, x + 7, y + h / 2 + 0.5);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(label, x + 7, y + h / 2 + 0.5);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function renderPressureWarningFeedback(ctx) {
+    if (state.gameState !== GAME_STATES.PLAYING || !state.mainAutoclave) return;
+    const pVal = state.mainAutoclave.pressure;
+    const t = state.timeElapsed;
+
+    const isHighDanger = pVal >= 75;
+    const isLowDanger = pVal < 20;
+    if (!isHighDanger && !isLowDanger) return;
+
+    const pulse = 0.35 + 0.35 * Math.sin(t * (isHighDanger ? 10 : 6));
+    const colorRgb = isHighDanger ? '239, 68, 68' : '56, 189, 248';
+    const msg = isHighDanger
+      ? '! DANGER: OVERPRESSURE — OPEN STEAM VALVES [E] !'
+      : '! LOW PRESSURE — PRESSURIZE AUTOCLAVE [E] !';
+
+    // Subtle pulsing arena edge warning border
+    ctx.strokeStyle = `rgba(${colorRgb}, ${pulse * 0.75})`;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(ARENA.x + 3, ARENA.y + 3, ARENA.w - 6, ARENA.h - 6);
+
+    // Top-center warning banner
+    const bw = 460;
+    const bh = 26;
+    const bx = LOGICAL_WIDTH / 2 - bw / 2;
+    const by = ARENA.y + 8;
+
+    ctx.fillStyle = `rgba(9, 12, 16, ${0.72 + pulse * 0.2})`;
+    ctx.strokeStyle = `rgb(${colorRgb})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isHighDanger ? '#fca5a5' : '#bae6fd';
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText(msg, LOGICAL_WIDTH / 2, by + bh / 2 + 0.5);
+    ctx.textBaseline = 'alphabetic';
   }
 
   function drawGauge(ctx, x, y, w, h, ratio, color, label) {
@@ -4402,8 +4562,8 @@
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '13px Consolas, monospace';
-    ctx.fillText('• Survive each sector cycle timer until chamber pressure vents.', px + 54, py + 278);
-    ctx.fillText('• Watch Thermal Load: firing continuously overheats; Vent Dash cools fast.', px + 54, py + 302);
+    ctx.fillText('• Keep Autoclave Pressure in the SAFE band (35-74%) to sterilize trays.', px + 54, py + 278);
+    ctx.fillText('• Turn Steam Valves [E] to drop pressure; use Main Core [E] to boost/vent.', px + 54, py + 302);
     ctx.fillText('• Collect Cyan Cryo Cells (+20 Hull + Overclock) & Gold Scrap Cores.', px + 54, py + 326);
     ctx.fillText('• Dodge telegraphed floor vents, canisters & rotating sweeper beams.', px + 54, py + 350);
 
