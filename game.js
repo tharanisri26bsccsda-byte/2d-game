@@ -255,6 +255,7 @@
       score: 0,
       highScore: loadHighScore(),
       kills: 0,
+      valvesActivated: 0,
       combo: 1,
       comboTimer: 0,
       spawnTimer: 0.6,
@@ -271,6 +272,7 @@
       sweepers: [],
       pickups: [],
       machinery: [],
+      valves: [],
       mainAutoclave: {
         pressure: 20,
         doorOpen: 0,
@@ -479,6 +481,17 @@
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
         osc.start(now);
         osc.stop(now + 0.23);
+        break;
+      }
+      case 'valve': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(280, now);
+        osc.frequency.setValueAtTime(460, now + 0.06);
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.18);
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        osc.start(now);
+        osc.stop(now + 0.25);
         break;
       }
       default: {
@@ -758,6 +771,12 @@
       maxCooldown: ob.isMainAutoclave ? 8 : 12,
       activeFlash: 0
     }));
+    state.valves = [
+      { id: 'V-1', label: 'VALVE W', x: 508, y: 372, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
+      { id: 'V-2', label: 'VALVE E', x: 772, y: 372, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 },
+      { id: 'V-3', label: 'VALVE N', x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
+      { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
+    ];
     state.mainAutoclave = {
       pressure: 18,
       doorOpen: 0,
@@ -1047,7 +1066,36 @@
       if (m.activeFlash > 0) m.activeFlash = Math.max(0, m.activeFlash - dt * 2.2);
     }
 
-    // Simulate central Main Molten-Slag Autoclave chamber
+    // Update interactive steam valves around the autoclave
+    let openValveCount = 0;
+    for (const v of state.valves) {
+      if (v.cooldown > 0) v.cooldown = Math.max(0, v.cooldown - dt);
+      if (v.flash > 0) v.flash = Math.max(0, v.flash - dt * 2.4);
+      if (v.spinVel > 0.05) {
+        v.angle += v.spinVel * dt;
+        v.spinVel *= Math.exp(-3.4 * dt);
+      } else {
+        v.spinVel = 0;
+      }
+
+      if (v.openTimer > 0) {
+        v.openTimer = Math.max(0, v.openTimer - dt);
+        openValveCount += 1;
+        // Continuous steam release particles while valve is open
+        if (Math.random() < dt * 26) {
+          const sx = v.x + v.dirX * 10 + (Math.random() - 0.5) * 8;
+          const sy = v.y + v.dirY * 10 + (Math.random() - 0.5) * 8;
+          const svx = v.dirX * (58 + Math.random() * 40) + (Math.random() - 0.5) * 26;
+          const svy = v.dirY * (58 + Math.random() * 40) - 22 - Math.random() * 18;
+          spawnSmokePuff(sx, sy, svx, svy, 6, 26, 0.85, 'rgba(226, 232, 240, 0.34)');
+          if (Math.random() < 0.35) {
+            spawnParticle(sx, sy, svx * 1.1, svy * 1.1, 0.35, 2.5, '#67e8f9');
+          }
+        }
+      }
+    }
+
+    // Simulate central Main Molten-Slag Autoclave chamber (connected to open steam valves)
     const ac = state.mainAutoclave;
     const mainMachine = state.machinery.find((m) => m.isMainAutoclave);
     if (ac && mainMachine) {
@@ -1078,8 +1126,10 @@
         }
       } else {
         ac.doorOpen = lerp(ac.doorOpen, 0, Math.min(1, dt * 6));
-        const pressureRate = 4.5 + level.id * 1.1;
-        ac.pressure = Math.min(100, ac.pressure + pressureRate * dt);
+        // Open steam valves actively relieve chamber pressure buildup
+        const baseRate = 4.5 + level.id * 1.1;
+        const effectiveRate = Math.max(-2.6, baseRate - openValveCount * 2.7);
+        ac.pressure = clamp(ac.pressure + effectiveRate * dt, 0, 100);
 
         if (ac.pressure >= 100) {
           triggerAutoclaveOverpressure(mainMachine, ac);
@@ -1090,11 +1140,65 @@
     if (input.interactBuffered) {
       input.interactBuffered = false;
       const p = state.player;
-      const nearest = findNearestInteractableMachine(p.x, p.y);
-      if (nearest) {
-        interactWithMachinery(nearest);
+      const nearestValve = findNearestInteractableValve(p.x, p.y);
+      const nearestMachine = findNearestInteractableMachine(p.x, p.y);
+
+      if (nearestValve && (!nearestMachine || Math.hypot(p.x - nearestValve.x, p.y - nearestValve.y) <= 44)) {
+        activateSteamValve(nearestValve);
+      } else if (nearestMachine) {
+        interactWithMachinery(nearestMachine);
       }
     }
+  }
+
+  function findNearestInteractableValve(px, py) {
+    let best = null;
+    let bestDist = 44;
+    for (const v of state.valves) {
+      const dist = Math.hypot(px - v.x, py - v.y);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function activateSteamValve(valve) {
+    const p = state.player;
+    if (valve.cooldown > 0) {
+      spawnFloatingText(valve.x, valve.y - 18, `RESETTING ${Math.ceil(valve.cooldown)}s`, '#94a3b8');
+      playSfx('ui');
+      return;
+    }
+
+    valve.cooldown = valve.maxCooldown;
+    valve.openTimer = 3.6;
+    valve.spinVel = 15.0;
+    valve.flash = 1.0;
+
+    state.valvesActivated += 1;
+    state.score += 120;
+
+    // Directly relieve Main Autoclave pressure and cool worker nozzle
+    if (state.mainAutoclave) {
+      state.mainAutoclave.pressure = Math.max(0, state.mainAutoclave.pressure - 18);
+    }
+    p.workTimer = 0.38;
+    p.heat = Math.max(0, p.heat - 25);
+    if (p.overheated && p.heat < 40) {
+      p.overheated = false;
+      p.overheatTimer = 0;
+    }
+    if (state.levelTimeRemaining > 1.0) {
+      state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 1.5);
+    }
+
+    playSfx('valve');
+    addCameraShake(3.5);
+    spawnShockwave(valve.x, valve.y, 72, '#22d3ee');
+    spawnBurst(valve.x, valve.y, 12, '#a5f3fc', 145);
+    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN! -18% PRESS`, '#22d3ee');
   }
 
   function triggerAutoclaveOverpressure(machine, ac) {
@@ -2331,6 +2435,7 @@
     renderFoundryAnimatedDetails(ctx, level);           // Layer 2: Conveyors, cooling veins, gauges, warning lights
     renderScorchMarks(ctx);
     renderHazards(ctx);
+    renderValves(ctx);                                  // Pipe-linked interactive steam valves around autoclave
     renderPickups(ctx);
     renderObstacles(ctx, level);                        // Layer 3: Large Autoclave Machines & Gameplay Entities
     renderEnemies(ctx);
@@ -3064,6 +3169,119 @@
     }
   }
 
+  function renderValves(ctx) {
+    const t = state.timeElapsed;
+    const p = state.player;
+    const nearestValve = state.gameState === GAME_STATES.PLAYING ? findNearestInteractableValve(p.x, p.y) : null;
+    const centerX = LOGICAL_WIDTH / 2;
+    const centerY = ARENA.y + ARENA.h / 2;
+
+    for (const v of state.valves) {
+      const isOpen = v.openTimer > 0;
+      const isReady = v.cooldown <= 0;
+      const isNearest = nearestValve && nearestValve.id === v.id;
+
+      // Steel feeder pipe linking valve directly to the central Main Autoclave
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(v.x, v.y);
+      ctx.lineTo(centerX, centerY);
+      ctx.stroke();
+
+      ctx.strokeStyle = isOpen ? 'rgba(34, 211, 238, 0.7)' : 'rgba(255, 123, 28, 0.38)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(v.x, v.y);
+      ctx.lineTo(centerX, centerY);
+      ctx.stroke();
+
+      // Ground interaction indicator pulse ring
+      if (isReady || isOpen) {
+        const ringAlpha = isOpen ? 0.65 : 0.25 + 0.2 * Math.sin(t * 4 + v.x);
+        ctx.strokeStyle = isOpen ? `rgba(34, 211, 238, ${ringAlpha})` : `rgba(251, 191, 36, ${ringAlpha})`;
+        ctx.lineWidth = isNearest ? 2.5 : 1.6;
+        ctx.beginPath();
+        ctx.arc(v.x, v.y, v.radius + (isNearest ? 9 : 6), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Valve manifold housing base
+      ctx.fillStyle = '#1e2530';
+      ctx.strokeStyle = isOpen ? '#22d3ee' : isReady ? '#f59e0b' : '#475569';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(v.x, v.y, v.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Rotating 4-spoke industrial valve handwheel
+      ctx.save();
+      ctx.translate(v.x, v.y);
+      ctx.rotate(v.angle);
+
+      // Spokes
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2.6;
+      for (let s = 0; s < 4; s++) {
+        const a = (s * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * 12, Math.sin(a) * 12);
+        ctx.stroke();
+      }
+
+      // Outer handwheel rim (crimson/orange when closed, bright cyan when open/venting)
+      ctx.strokeStyle = isOpen ? '#22d3ee' : isReady ? '#ef4444' : '#64748b';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Center brass hub nut
+      ctx.fillStyle = v.flash > 0 ? '#ffffff' : '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Interaction indicator badge ([E] TURN VALVE / OPEN / RESET)
+      if (isNearest) {
+        const badgeW = isReady ? 112 : 96;
+        const badgeH = 22;
+        const bx = v.x - badgeW / 2;
+        const by = v.y - 36;
+        const label = isReady ? '[E] TURN VALVE' : isOpen ? `OPEN ${Math.ceil(v.openTimer)}s` : `RESET ${Math.ceil(v.cooldown)}s`;
+        const accent = isReady ? '#facc15' : isOpen ? '#22d3ee' : '#94a3b8';
+
+        state.uiButtons.push({
+          id: `valve_btn_${v.id}`,
+          x: bx,
+          y: by,
+          w: badgeW,
+          h: badgeH,
+          onClick: () => activateSteamValve(v)
+        });
+
+        const hovered = input.hoveredButtonId === `valve_btn_${v.id}`;
+        ctx.fillStyle = hovered ? '#1e293b' : 'rgba(9, 12, 16, 0.94)';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, badgeW, badgeH, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = accent;
+        ctx.font = 'bold 11px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, v.x, by + badgeH / 2 + 0.5);
+        ctx.textBaseline = 'alphabetic';
+      }
+    }
+  }
+
   function renderPickups(ctx) {
     for (const pk of state.pickups) {
       const bob = Math.sin(pk.bobPhase) * 3;
@@ -3481,11 +3699,25 @@
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
     drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
 
-    // Main Autoclave Core Pressure Gauge (Left-Center)
+    // Main Autoclave Core Pressure Gauge & Valve Activation Counter (Left-Center)
     const ac = state.mainAutoclave;
     if (ac) {
       const acColor = ac.pressure >= 75 ? '#ff2a3a' : ac.pressure >= 45 ? '#f59e0b' : '#22d3ee';
-      drawGauge(ctx, 278, 20, 182, 26, ac.pressure / 100, acColor, `CORE PRESSURE ${Math.round(ac.pressure)}%`);
+      drawGauge(ctx, 278, 14, 182, 20, ac.pressure / 100, acColor, `CORE PRESSURE ${Math.round(ac.pressure)}%`);
+
+      const openCount = state.valves ? state.valves.filter((v) => v.openTimer > 0).length : 0;
+      ctx.fillStyle = '#090c10';
+      ctx.fillRect(278, 41, 182, 15);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(278, 41, 182, 15);
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 10.5px Consolas, monospace';
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText(`VALVES TURNED: ${state.valvesActivated}`, 284, 52);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = openCount > 0 ? '#34d399' : '#94a3b8';
+      ctx.fillText(`${openCount}/4 OPEN`, 454, 52);
     }
 
     // Center Sector & Cycle Timer Plaque
@@ -4286,7 +4518,7 @@
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '15px Consolas, monospace';
-      ctx.fillText(`Final Score: ${state.score}   |   Hazards Neutralized: ${state.kills}`, LOGICAL_WIDTH / 2, py + 152);
+      ctx.fillText(`Score: ${state.score}  |  Neutralized: ${state.kills}  |  Valves: ${state.valvesActivated}`, LOGICAL_WIDTH / 2, py + 152);
       ctx.fillStyle = '#94a3b8';
       ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 180);
 
@@ -4307,7 +4539,7 @@
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px Consolas, monospace';
-      ctx.fillText(`Hazards Neutralized: ${state.kills}   |   Remaining Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
+      ctx.fillText(`Neutralized: ${state.kills}  |  Valves: ${state.valvesActivated}  |  Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
 
       drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'NEW FOUNDRY RUN', '#22d3ee', startNewRun);
       drawModalButton(ctx, 'victory_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
