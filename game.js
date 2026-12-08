@@ -263,7 +263,9 @@
       comboTimer: 0,
       spawnTimer: 0.6,
       ventTimer: 3.5,
+      slagTimer: 4.5,
       pickupTimer: 4.5,
+      failureReason: '',
       shakeMagnitude: 0,
       flashAlpha: 0,
       flashColor: '#ff3b2f',
@@ -507,6 +509,47 @@
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
         osc.start(now);
         osc.stop(now + 0.25);
+        break;
+      }
+      case 'sterilized': {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(659.25, now + 0.08);
+        osc.frequency.setValueAtTime(783.99, now + 0.16);
+        gain.gain.setValueAtTime(0.13, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        osc.start(now);
+        osc.stop(now + 0.37);
+        break;
+      }
+      case 'fail': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(190, now);
+        osc.frequency.linearRampToValueAtTime(85, now + 0.28);
+        gain.gain.setValueAtTime(0.13, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+        osc.start(now);
+        osc.stop(now + 0.31);
+        break;
+      }
+      case 'crack': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(150, now);
+        osc.frequency.exponentialRampToValueAtTime(52, now + 0.16);
+        gain.gain.setValueAtTime(0.09, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        osc.start(now);
+        osc.stop(now + 0.19);
+        break;
+      }
+      case 'sizzle': {
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(320, now);
+        osc.frequency.exponentialRampToValueAtTime(95, now + 0.18);
+        gain.gain.setValueAtTime(0.11, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+        osc.start(now);
+        osc.stop(now + 0.21);
         break;
       }
       default: {
@@ -774,7 +817,9 @@
     state.levelTimeRemaining = level.duration;
     state.spawnTimer = 0.7;
     state.ventTimer = 2.6;
+    state.slagTimer = 4.2;
     state.pickupTimer = 4.2;
+    state.failureReason = '';
     state.projectiles = [];
     state.enemies = [];
     state.hazards = [];
@@ -839,6 +884,12 @@
       phase: 'rest',
       phaseTimer: 1.5
     }));
+
+    // Seed initial cooling slag crust formations on sector entry (clear of player spawn)
+    spawnCoolingSlagCrust(level, false, true);
+    if (level.id >= 2) {
+      spawnCoolingSlagCrust(level, true, true);
+    }
 
     buildArenaFloorBuffer(level);
     spawnFloatingText(state.player.x, state.player.y - 38, `${level.code}: ${level.name}`, '#22d3ee');
@@ -945,6 +996,14 @@
     if (state.ventTimer <= 0) {
       state.ventTimer = level.ventInterval;
       spawnFloorVents(level.ventBatchCount, level);
+    }
+
+    // Periodic Dangerous Cooling Slag Crust Hazards
+    state.slagTimer -= dt;
+    if (state.slagTimer <= 0) {
+      state.slagTimer = Math.max(3.6, 6.2 - level.id * 0.7);
+      const isCritical = level.id >= 2 && Math.random() < 0.38;
+      spawnCoolingSlagCrust(level, isCritical, false);
     }
 
     // Cryo / Scrap pickups
@@ -2059,10 +2118,166 @@
     return { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h / 2 };
   }
 
+  function spawnCoolingSlagCrust(level, isCritical, keepAwayFromPlayer) {
+    const radius = isCritical ? 60 : 52;
+    let pos = findOpenFloorPoint(radius + 14, level);
+
+    if (keepAwayFromPlayer && state.player) {
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const candidate = findOpenFloorPoint(radius + 14, level);
+        const distPlayer = Math.hypot(candidate.x - state.player.x, candidate.y - state.player.y);
+        const distCenter = Math.hypot(candidate.x - LOGICAL_WIDTH / 2, candidate.y - (ARENA.y + ARENA.h / 2));
+        if (distPlayer > 140 && distCenter > 135) {
+          pos = candidate;
+          break;
+        }
+      }
+    }
+
+    // Generate organic jagged polygon vertices for the cooling crust formation
+    const vertexCount = 10;
+    const vertices = [];
+    for (let i = 0; i < vertexCount; i++) {
+      const angle = (i / vertexCount) * Math.PI * 2;
+      const rScale = 0.8 + Math.random() * 0.28;
+      vertices.push({
+        cos: Math.cos(angle),
+        sin: Math.sin(angle),
+        scale: rScale
+      });
+    }
+
+    // Generate branching fracture crack paths radiating from core
+    const crackCount = 5;
+    const cracks = [];
+    for (let c = 0; c < crackCount; c++) {
+      const baseA = (c / crackCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const midA = baseA + (Math.random() - 0.5) * 0.45;
+      const endA = midA + (Math.random() - 0.5) * 0.45;
+      cracks.push([
+        { x: Math.cos(baseA) * radius * 0.14, y: Math.sin(baseA) * radius * 0.14 },
+        { x: Math.cos(midA) * radius * 0.52, y: Math.sin(midA) * radius * 0.52 },
+        { x: Math.cos(endA) * radius * 0.92, y: Math.sin(endA) * radius * 0.92 }
+      ]);
+    }
+
+    state.hazards.push({
+      kind: 'slagCrust',
+      isCritical: Boolean(isCritical),
+      x: pos.x,
+      y: pos.y,
+      radius,
+      vertices,
+      cracks,
+      phase: 'forming',
+      timer: keepAwayFromPlayer ? 0.35 : 1.5,
+      phaseDuration: keepAwayFromPlayer ? 0.35 : 1.5,
+      crackProgress: 0,
+      damageTick: 0
+    });
+  }
+
   function updateHazards(dt) {
     for (let i = state.hazards.length - 1; i >= 0; i--) {
       const h = state.hazards[i];
       h.timer -= dt;
+
+      if (h.kind === 'slagCrust') {
+        if (h.damageTick > 0) h.damageTick -= dt;
+
+        if (h.phase === 'forming') {
+          // Gentle steam wisps as molten slag forms crust
+          if (Math.random() < dt * 7) {
+            spawnSmokePuff(
+              h.x + (Math.random() - 0.5) * h.radius * 0.8,
+              h.y + (Math.random() - 0.5) * h.radius * 0.8,
+              (Math.random() - 0.5) * 18,
+              -20 - Math.random() * 18,
+              5,
+              18,
+              0.8,
+              'rgba(148, 163, 184, 0.2)'
+            );
+          }
+          if (h.timer <= 0) {
+            h.phase = 'cracking';
+            h.phaseDuration = h.isCritical ? 1.85 : 1.5;
+            h.timer = h.phaseDuration;
+            playSfx('crack');
+          }
+        } else if (h.phase === 'cracking') {
+          h.crackProgress = clamp(1 - h.timer / h.phaseDuration, 0, 1);
+          // Rising steam & smoke as crust fractures open
+          if (Math.random() < dt * 16) {
+            spawnSmokePuff(
+              h.x + (Math.random() - 0.5) * h.radius * 0.9,
+              h.y + (Math.random() - 0.5) * h.radius * 0.9,
+              (Math.random() - 0.5) * 24,
+              -28 - Math.random() * 24,
+              6,
+              24,
+              0.9,
+              Math.random() < 0.5 ? 'rgba(71, 85, 105, 0.28)' : 'rgba(226, 232, 240, 0.24)'
+            );
+          }
+          if (Math.random() < dt * 12) {
+            spawnParticle(
+              h.x + (Math.random() - 0.5) * h.radius * 0.7,
+              h.y + (Math.random() - 0.5) * h.radius * 0.7,
+              (Math.random() - 0.5) * 50,
+              -35 - Math.random() * 50,
+              0.45,
+              2.5,
+              '#fbbf24'
+            );
+          }
+          if (h.timer <= 0) {
+            h.phase = 'breached';
+            h.phaseDuration = h.isCritical ? 2.8 : 2.5;
+            h.timer = h.phaseDuration;
+            h.crackProgress = 1;
+            addCameraShake(3.5);
+            playSfx('crack');
+            spawnBurst(h.x, h.y, 12, h.isCritical ? '#ff3b2f' : '#ff7b1c', 155);
+          }
+        } else if (h.phase === 'breached') {
+          if (Math.random() < dt * 22) {
+            spawnSmokePuff(
+              h.x + (Math.random() - 0.5) * h.radius * 0.9,
+              h.y + (Math.random() - 0.5) * h.radius * 0.9,
+              (Math.random() - 0.5) * 22,
+              -34 - Math.random() * 28,
+              7,
+              28,
+              0.95,
+              Math.random() < 0.45 ? 'rgba(51, 65, 85, 0.32)' : 'rgba(226, 232, 240, 0.24)'
+            );
+          }
+          if (Math.random() < dt * 18) {
+            spawnParticle(
+              h.x + (Math.random() - 0.5) * h.radius,
+              h.y + (Math.random() - 0.5) * h.radius,
+              (Math.random() - 0.5) * 45,
+              -45 - Math.random() * 65,
+              0.4,
+              3,
+              h.isCritical ? '#fef08a' : '#ff9e2c'
+            );
+          }
+          if (h.timer <= 0) {
+            h.phase = 'cooling';
+            h.phaseDuration = 1.0;
+            h.timer = h.phaseDuration;
+          }
+        } else if (h.phase === 'cooling') {
+          if (h.timer <= 0) {
+            state.scorchMarks.push({ x: h.x, y: h.y, radius: h.radius * 0.85, alpha: 0.45 });
+            if (state.scorchMarks.length > 24) state.scorchMarks.shift();
+            state.hazards.splice(i, 1);
+          }
+        }
+        continue;
+      }
 
       if (h.state === 'warning' && h.timer <= 0) {
         h.state = 'active';
@@ -2455,8 +2670,32 @@
       }
     }
 
-    // 3. Active Floor Vents / Mortar Zones vs Player
+    // 3. Active Floor Vents, Mortar Zones & Cooling Slag Crust Hazards vs Player
     for (const h of state.hazards) {
+      if (h.kind === 'slagCrust') {
+        if (h.phase !== 'cracking' && h.phase !== 'breached') continue;
+        const d = Math.hypot(p.x - h.x, p.y - h.y);
+        if (h.phase === 'breached' && h.isCritical && d < h.radius * 0.56 + p.radius * 0.35) {
+          triggerCriticalSlagFailure(h);
+          return;
+        }
+        const hitDist = h.phase === 'breached' ? h.radius * 0.90 + p.radius * 0.45 : h.radius * 0.82 + p.radius * 0.35;
+        if (d < hitDist && h.damageTick <= 0 && p.invulnTimer <= 0) {
+          const dmg = h.phase === 'breached' ? (h.isCritical ? 28 : 22) : 14;
+          h.damageTick = 0.55;
+          p.heat = Math.min(p.maxHeat, p.heat + (h.phase === 'breached' ? 22 : 14));
+          playSfx('sizzle');
+          damagePlayer(dmg);
+          spawnFloatingText(p.x, p.y - 26, `-${dmg} SLAG BURN!`, '#ff7b1c');
+          // Gentle radial pushback off molten crust
+          if (d > 0.01) {
+            p.vx += ((p.x - h.x) / d) * 210;
+            p.vy += ((p.y - h.y) / d) * 210;
+          }
+        }
+        continue;
+      }
+
       if (h.state === 'active' && h.damageTick <= 0) {
         const d = Math.hypot(p.x - h.x, p.y - h.y);
         if (d < h.radius + p.radius * 0.55) {
@@ -2503,6 +2742,22 @@
         state.pickups.splice(i, 1);
       }
     }
+  }
+
+  function triggerCriticalSlagFailure(hazard) {
+    const p = state.player;
+    if (p.invulnTimer > 0 || state.gameState !== GAME_STATES.PLAYING) return;
+
+    p.hp = 0;
+    state.failureReason = 'LETHAL MOLTEN SLAG BREACH';
+    state.flashAlpha = 0.6;
+    state.flashColor = '#ff3b2f';
+    addCameraShake(14);
+    playSfx('explode');
+    spawnShockwave(hazard.x, hazard.y, 145, '#ff3b2f');
+    spawnBurst(p.x, p.y, 24, '#ff7b1c', 240);
+    spawnFloatingText(p.x, p.y - 30, 'MELTDOWN FAILURE!', '#ff2a3a');
+    setGameState(GAME_STATES.GAME_OVER);
   }
 
   function damagePlayer(amount) {
@@ -3668,6 +3923,11 @@
 
   function renderHazards(ctx) {
     for (const h of state.hazards) {
+      if (h.kind === 'slagCrust') {
+        renderSlagCrustHazard(ctx, h);
+        continue;
+      }
+
       if (h.state === 'warning') {
         const blink = 0.35 + 0.35 * Math.sin(state.timeElapsed * 18);
         ctx.fillStyle = `rgba(255, 106, 0, ${blink * 0.35})`;
@@ -3702,6 +3962,138 @@
         ctx.fill();
       }
     }
+  }
+
+  function renderSlagCrustHazard(ctx, h) {
+    const t = state.timeElapsed;
+    const isBreached = h.phase === 'breached';
+    const isCracking = h.phase === 'cracking';
+    const isCooling = h.phase === 'cooling';
+    const alpha = isCooling ? clamp(h.timer / h.phaseDuration, 0, 1) : 1;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(h.x, h.y);
+
+    // 1. Hazard Warning Indicator Ring (pulsing dashed ring before & during breach)
+    if (h.phase === 'forming' || isCracking || h.isCritical) {
+      const blink = 0.45 + 0.4 * Math.sin(t * (h.isCritical ? 14 : 9));
+      ctx.strokeStyle = h.isCritical ? `rgba(255, 42, 58, ${blink})` : `rgba(251, 191, 36, ${blink})`;
+      ctx.lineWidth = h.isCritical ? 2.6 : 2;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, h.radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 2. Build organic cooling slag crust polygon path
+    ctx.beginPath();
+    for (let i = 0; i < h.vertices.length; i++) {
+      const v = h.vertices[i];
+      const rx = v.cos * h.radius * v.scale;
+      const ry = v.sin * h.radius * v.scale;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.closePath();
+
+    // 3. Glowing Molten Slag underlayer
+    const glowGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, h.radius);
+    if (isBreached) {
+      glowGrad.addColorStop(0, h.isCritical ? '#ffffff' : '#fef08a');
+      glowGrad.addColorStop(0.48, h.isCritical ? '#ff3b2f' : '#ff6a00');
+      glowGrad.addColorStop(1, '#7f1d1d');
+    } else {
+      glowGrad.addColorStop(0, '#ff7b1c');
+      glowGrad.addColorStop(0.65, '#9a3412');
+      glowGrad.addColorStop(1, '#292524');
+    }
+    ctx.fillStyle = glowGrad;
+    ctx.fill();
+
+    // 4. Cooling Crust Formations (dark volcanic basalt plates over magma)
+    ctx.save();
+    ctx.clip();
+
+    if (!isBreached) {
+      ctx.fillStyle = h.phase === 'forming' ? 'rgba(28, 25, 23, 0.86)' : 'rgba(24, 22, 21, 0.78)';
+      ctx.fillRect(-h.radius, -h.radius, h.radius * 2, h.radius * 2);
+    } else {
+      // Breached: dark jagged outer cooling crust rim, exposed glowing molten core
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 18;
+      ctx.stroke();
+
+      // Churning molten surface ripples inside exposed core
+      ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
+      ctx.lineWidth = 2;
+      const ripR = h.radius * (0.28 + 0.14 * Math.sin(t * 5 + h.x));
+      ctx.beginPath();
+      ctx.arc(0, 0, ripR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 5. Cracking Animations (bright widening magma veins splitting the crust; faint embers while forming)
+    if (h.phase === 'forming' || isCracking || isBreached) {
+      const prog = isBreached ? 1 : isCracking ? h.crackProgress : 0.25;
+      const veinAlpha = h.phase === 'forming' ? 0.32 : 1;
+      ctx.save();
+      ctx.globalAlpha *= veinAlpha;
+      ctx.lineCap = 'round';
+      for (const path of h.cracks) {
+        ctx.strokeStyle = h.isCritical ? '#ff3b2f' : '#ff7b1c';
+        ctx.lineWidth = (h.phase === 'forming' ? 1.5 : 2.5) + prog * 4.5;
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        ctx.lineTo(lerp(path[0].x, path[1].x, prog), lerp(path[0].y, path[1].y, prog));
+        if (prog > 0.45) {
+          const p2 = clamp((prog - 0.45) / 0.55, 0, 1);
+          ctx.lineTo(lerp(path[1].x, path[2].x, p2), lerp(path[1].y, path[2].y, p2));
+        }
+        ctx.stroke();
+
+        if (h.phase !== 'forming') {
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1 + prog * 1.8;
+          ctx.stroke();
+        }
+      }
+      ctx.lineCap = 'butt';
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // Crust rim outline
+    ctx.strokeStyle = isBreached ? (h.isCritical ? '#ff3b2f' : '#ff7b1c') : '#57534e';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // 6. Hazard Warning Indicator Badge
+    if (h.phase === 'forming' || isCracking || (isBreached && h.isCritical)) {
+      const tagText = h.isCritical
+        ? (isBreached ? '! LETHAL SLAG !' : '! CRITICAL CRUST !')
+        : (isCracking ? '! CRACKING !' : 'SLAG FORMING');
+      const tagColor = h.isCritical ? '#ff3b2f' : isCracking ? '#fbbf24' : '#f59e0b';
+      const by = -h.radius - 16;
+
+      ctx.fillStyle = 'rgba(9, 12, 16, 0.88)';
+      ctx.strokeStyle = tagColor;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-54, by - 9, 108, 17, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = tagColor;
+      ctx.font = 'bold 9.5px Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tagText, 0, by);
+      ctx.textBaseline = 'alphabetic';
+    }
+
+    ctx.restore();
   }
 
   function renderSweepers(ctx) {
@@ -5316,7 +5708,7 @@
     } else if (state.gameState === GAME_STATES.GAME_OVER) {
       ctx.fillStyle = '#ff3b2f';
       ctx.font = 'bold 14px Consolas, monospace';
-      ctx.fillText(`BREACH IN ${level.code}`, LOGICAL_WIDTH / 2, py + 52);
+      ctx.fillText(state.failureReason ? `${state.failureReason} // ${level.code}` : `BREACH IN ${level.code}`, LOGICAL_WIDTH / 2, py + 52);
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = 'bold 38px Bahnschrift, sans-serif';
