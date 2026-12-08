@@ -294,6 +294,8 @@
       levelTimeRemaining: LEVELS[0].duration,
       score: 0,
       highScore: loadHighScore(),
+      unlockedLevel: loadUnlockedLevel(),
+      levelCompletionTime: 0,
       kills: 0,
       totalTraysCompleted: 0,
       valvesActivated: 0,
@@ -406,6 +408,25 @@
   function saveHighScore(score) {
     try {
       localStorage.setItem('crucible_autoclave_highscore', String(score));
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+
+  function loadUnlockedLevel() {
+    try {
+      const saved = localStorage.getItem('crucible_autoclave_unlocked');
+      const v = saved ? parseInt(saved, 10) : 1;
+      return clamp(Number.isFinite(v) ? v : 1, 1, LEVELS.length);
+    } catch {
+      return 1;
+    }
+  }
+
+  function unlockLevelProgress(levelId) {
+    state.unlockedLevel = clamp(Math.max(state.unlockedLevel || 1, levelId), 1, LEVELS.length);
+    try {
+      localStorage.setItem('crucible_autoclave_unlocked', String(state.unlockedLevel));
     } catch {
       // Ignore storage access restrictions
     }
@@ -835,10 +856,8 @@
     }
 
     if (code === 'KeyR') {
-      if (state.gameState === GAME_STATES.PLAYING || state.gameState === GAME_STATES.PAUSED) {
+      if (state.gameState === GAME_STATES.PLAYING || state.gameState === GAME_STATES.PAUSED || state.gameState === GAME_STATES.GAME_OVER) {
         restartCurrentLevel();
-      } else if (state.gameState === GAME_STATES.GAME_OVER) {
-        startNewRun();
       }
     }
   }
@@ -962,8 +981,10 @@
 
   function startRunAtLevel(levelIndex) {
     const high = state.highScore;
+    const unlocked = state.unlockedLevel || loadUnlockedLevel();
     state = createInitialState();
     state.highScore = high;
+    state.unlockedLevel = unlocked;
     loadLevel(levelIndex, true);
     setGameState(GAME_STATES.PLAYING);
     playSfx('ui');
@@ -1708,10 +1729,13 @@
       if (ts.completionDelayTimer <= 0) {
         const timeBonus = Math.ceil(state.levelTimeRemaining) * 10;
         state.score += 500 * level.id + timeBonus;
+        state.levelCompletionTime = state.survivalTime;
         playSfx('clear');
         if (state.levelIndex + 1 >= LEVELS.length) {
+          unlockLevelProgress(LEVELS.length);
           setGameState(GAME_STATES.VICTORY);
         } else {
+          unlockLevelProgress(level.id + 1);
           setGameState(GAME_STATES.LEVEL_COMPLETE);
         }
       }
@@ -6745,10 +6769,15 @@
 
     LEVELS.forEach((lvl, idx) => {
       const cy = py + 62 + idx * 108;
-      const accent = accents[idx % accents.length];
-      const label = `${lvl.code}: ${lvl.name}  (${lvl.duration}s)`;
-      const details = lvl.subtitle;
+      const unlocked = lvl.id <= (state.unlockedLevel || 1);
+      const accent = unlocked ? accents[idx % accents.length] : '#475569';
+      const label = unlocked ? `${lvl.code}: ${lvl.name}  (${lvl.duration}s)` : `[LOCKED] ${lvl.code}: ${lvl.name}`;
+      const details = unlocked ? lvl.subtitle : `Complete ${LEVELS[idx - 1].code} to unlock this chamber`;
       drawMenuActionButton(ctx, `select_lvl_${idx}`, cardX, cy, cardW, 90, label, accent, details, () => {
+        if (!unlocked) {
+          playSfx('fail');
+          return;
+        }
         startRunAtLevel(idx);
       });
     });
@@ -6896,63 +6925,87 @@
       drawModalButton(ctx, 'restart_lvl_btn', LOGICAL_WIDTH / 2 - 75, py + 194, 150, 46, 'RESTART [R]', '#ff7b1c', restartCurrentLevel);
       drawModalButton(ctx, 'pause_menu_btn', LOGICAL_WIDTH / 2 + 85, py + 194, 150, 46, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     } else if (state.gameState === GAME_STATES.LEVEL_COMPLETE) {
+      const nextLevel = LEVELS[state.levelIndex + 1];
+      const lvlTrays = state.traySystem ? state.traySystem.completedCount : level.targetTrays;
+
       ctx.fillStyle = '#22d3ee';
       ctx.font = 'bold 14px Consolas, monospace';
-      ctx.fillText(`${level.code} STABILIZED`, LOGICAL_WIDTH / 2, py + 52);
+      ctx.fillText(`${level.code} // ${level.name} COMPLETED!`, LOGICAL_WIDTH / 2, py + 46);
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = 'bold 34px Bahnschrift, sans-serif';
-      ctx.fillText('PRESSURE CONTAINED', LOGICAL_WIDTH / 2, py + 102);
+      ctx.fillText('LEVEL COMPLETED', LOGICAL_WIDTH / 2, py + 90);
 
-      const nextLevel = LEVELS[state.levelIndex + 1];
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '15px Consolas, monospace';
-      ctx.fillText(`Next: ${nextLevel.code} — ${nextLevel.name}`, LOGICAL_WIDTH / 2, py + 146);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText(`Current Score: ${state.score}   |   Hull Repaired +35%`, LOGICAL_WIDTH / 2, py + 176);
-
-      drawModalButton(ctx, 'next_btn', LOGICAL_WIDTH / 2 - 130, py + 220, 260, 50, 'ENTER NEXT SECTOR', '#22d3ee', advanceLevel);
-    } else if (state.gameState === GAME_STATES.GAME_OVER) {
-      ctx.fillStyle = '#ff3b2f';
+      ctx.fillStyle = '#34d399';
       ctx.font = 'bold 14px Consolas, monospace';
-      ctx.fillText(state.failureReason ? `${state.failureReason} // ${level.code}` : `BREACH IN ${level.code}`, LOGICAL_WIDTH / 2, py + 52);
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 36px Bahnschrift, sans-serif';
-      ctx.fillText('WORKER DOWN // HULL FAILURE', LOGICAL_WIDTH / 2, py + 102);
+      ctx.fillText(`${nextLevel.code} UNLOCKED!`, LOGICAL_WIDTH / 2, py + 122);
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px Consolas, monospace';
       ctx.fillText(
-        `Survived: ${formatTimer(state.survivalTime)}  |  Trays: ${state.totalTraysCompleted || 0}  |  Valves: ${state.levelValveActivations}  |  Score: ${state.score}`,
+        `Sterilized Trays: ${lvlTrays}/${level.targetTrays}   |   Completion Time: ${formatTimer(state.levelCompletionTime)}`,
         LOGICAL_WIDTH / 2,
-        py + 150
+        py + 154
       );
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 178);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 18px Consolas, monospace';
+      ctx.fillText(`SCORE: ${state.score}`, LOGICAL_WIDTH / 2, py + 186);
 
-      drawModalButton(ctx, 'retry_sector_btn', LOGICAL_WIDTH / 2 - 245, py + 224, 160, 50, 'RETRY SECTOR [R]', '#22d3ee', restartCurrentLevel);
-      drawModalButton(ctx, 'retry_btn', LOGICAL_WIDTH / 2 - 72, py + 224, 150, 50, 'NEW RUN', '#ff7b1c', startNewRun);
-      drawModalButton(ctx, 'gameover_menu_btn', LOGICAL_WIDTH / 2 + 92, py + 224, 150, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
-    } else if (state.gameState === GAME_STATES.VICTORY) {
-      ctx.fillStyle = '#22d3ee';
+      drawModalButton(ctx, 'next_btn', LOGICAL_WIDTH / 2 - 205, py + 224, 195, 50, 'NEXT LEVEL', '#22d3ee', advanceLevel);
+      drawModalButton(ctx, 'win_menu_btn', LOGICAL_WIDTH / 2 + 10, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
+    } else if (state.gameState === GAME_STATES.GAME_OVER) {
+      ctx.fillStyle = '#ff3b2f';
       ctx.font = 'bold 14px Consolas, monospace';
-      ctx.fillText('ALL 3 SECTORS STABILIZED', LOGICAL_WIDTH / 2, py + 52);
+      ctx.fillText(`${level.code} // CONTAINMENT BREACH`, LOGICAL_WIDTH / 2, py + 48);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 38px Bahnschrift, sans-serif';
+      ctx.fillText('GAME OVER', LOGICAL_WIDTH / 2, py + 94);
+
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 14px Consolas, monospace';
+      ctx.fillText(`Reason: ${state.failureReason || 'HULL INTEGRITY DEPLETED'}`, LOGICAL_WIDTH / 2, py + 134);
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 19px Consolas, monospace';
+      ctx.fillText(`FINAL SCORE: ${state.score}`, LOGICAL_WIDTH / 2, py + 168);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '13px Consolas, monospace';
+      ctx.fillText(
+        `Survived: ${formatTimer(state.survivalTime)}  |  Trays: ${state.totalTraysCompleted || 0}  |  Best: ${state.highScore}`,
+        LOGICAL_WIDTH / 2,
+        py + 196
+      );
+
+      drawModalButton(ctx, 'restart_btn', LOGICAL_WIDTH / 2 - 205, py + 228, 195, 50, 'RESTART [R]', '#ff7b1c', restartCurrentLevel);
+      drawModalButton(ctx, 'gameover_menu_btn', LOGICAL_WIDTH / 2 + 10, py + 228, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
+    } else if (state.gameState === GAME_STATES.VICTORY) {
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 14px Consolas, monospace';
+      ctx.fillText('ALL 3 LEVELS COMPLETED // MASTER FOUNDRY CONQUERED', LOGICAL_WIDTH / 2, py + 48);
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = 'bold 36px Bahnschrift, sans-serif';
-      ctx.fillText('AUTOCLAVE SECURED', LOGICAL_WIDTH / 2, py + 102);
+      ctx.fillText('FINAL VICTORY', LOGICAL_WIDTH / 2, py + 96);
 
       ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 20px Consolas, monospace';
-      ctx.fillText(`FINAL SCORE: ${state.score}`, LOGICAL_WIDTH / 2, py + 148);
+      ctx.font = 'bold 21px Consolas, monospace';
+      ctx.fillText(`FINAL SCORE: ${state.score}`, LOGICAL_WIDTH / 2, py + 140);
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px Consolas, monospace';
-      ctx.fillText(`Trays Completed: ${state.totalTraysCompleted}  |  Valves: ${state.valvesActivated}  |  Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
+      ctx.fillText(
+        `Sterilized Trays: ${state.totalTraysCompleted || 0}   |   Completion Time: ${formatTimer(state.levelCompletionTime)}`,
+        LOGICAL_WIDTH / 2,
+        py + 174
+      );
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '13px Consolas, monospace';
+      ctx.fillText(`Best Score: ${state.highScore}   |   Valves Activated: ${state.valvesActivated}`, LOGICAL_WIDTH / 2, py + 198);
 
-      drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'NEW FOUNDRY RUN', '#22d3ee', startNewRun);
-      drawModalButton(ctx, 'victory_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
+      drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 205, py + 228, 195, 50, 'PLAY AGAIN', '#22d3ee', startNewRun);
+      drawModalButton(ctx, 'victory_menu_btn', LOGICAL_WIDTH / 2 + 10, py + 228, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     }
   }
 
