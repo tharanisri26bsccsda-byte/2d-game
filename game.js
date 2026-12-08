@@ -228,6 +228,7 @@
     mouseRightPressed: false,
     mouseClicked: false,
     dashBuffered: false,
+    interactBuffered: false,
     hoveredButtonId: null
   };
 
@@ -268,6 +269,7 @@
       hazards: [],
       sweepers: [],
       pickups: [],
+      machinery: [],
       particles: [],
       scorchMarks: [],
       floatingTexts: []
@@ -462,6 +464,16 @@
         osc.stop(now + 0.065);
         break;
       }
+      case 'vent': {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(360, now);
+        osc.frequency.exponentialRampToValueAtTime(760, now + 0.16);
+        gain.gain.setValueAtTime(0.11, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.start(now);
+        osc.stop(now + 0.23);
+        break;
+      }
       default: {
         osc.stop(now);
       }
@@ -545,6 +557,11 @@
 
     if (code === 'Space' && state.gameState === GAME_STATES.PLAYING) {
       input.dashBuffered = true;
+      return;
+    }
+
+    if (code === 'KeyE' && state.gameState === GAME_STATES.PLAYING && !e.repeat) {
+      input.interactBuffered = true;
       return;
     }
 
@@ -661,6 +678,7 @@
     if (nextState !== GAME_STATES.PLAYING) {
       input.mouseLeftDown = false;
       input.dashBuffered = false;
+      input.interactBuffered = false;
     }
     updateCanvasCursor();
   }
@@ -726,6 +744,13 @@
     state.enemies = [];
     state.hazards = [];
     state.pickups = [];
+    state.machinery = level.obstacles.map((ob, idx) => ({
+      ...ob,
+      index: idx,
+      cooldown: 0,
+      maxCooldown: 12,
+      activeFlash: 0
+    }));
     state.particles = [];
     state.scorchMarks = [];
     state.floatingTexts = [];
@@ -810,6 +835,7 @@
 
     updateLevelProgression(dt, level);
     updatePlayer(dt, level);
+    updateMachinery(dt);
     updateProjectiles(dt);
     updateEnemies(dt, level);
     updateHazards(dt, level);
@@ -909,7 +935,7 @@
       }
     }
 
-    // Movement integration
+    // Movement integration (responsive acceleration + smooth exponential damping)
     if (p.dashActiveTimer > 0) {
       p.dashActiveTimer -= dt;
       const dashSpeed = 680;
@@ -920,17 +946,22 @@
       }
     } else {
       const move = getMovementVector();
-      const maxSpeed = p.overclockTimer > 0 ? 315 : 275;
-      const accel = 1850;
-      const friction = 11;
+      const maxSpeed = p.overclockTimer > 0 ? 320 : 280;
 
       if (move.dx !== 0 || move.dy !== 0) {
+        // Snappier acceleration when changing direction or accelerating from rest
+        const dotDir = p.vx * move.dx + p.vy * move.dy;
+        const accel = dotDir < 0 ? 3600 : 2550;
         p.vx += move.dx * accel * dt;
         p.vy += move.dy * accel * dt;
-        p.walkCycle += dt * 11;
       } else {
-        p.vx -= p.vx * Math.min(1, friction * dt);
-        p.vy -= p.vy * Math.min(1, friction * dt);
+        const damping = Math.exp(-14 * dt);
+        p.vx *= damping;
+        p.vy *= damping;
+        if (Math.hypot(p.vx, p.vy) < 4) {
+          p.vx = 0;
+          p.vy = 0;
+        }
       }
 
       const speed = Math.hypot(p.vx, p.vy);
@@ -938,11 +969,10 @@
         p.vx = (p.vx / speed) * maxSpeed;
         p.vy = (p.vy / speed) * maxSpeed;
       }
-
-      const targetIntensity = clamp(speed / maxSpeed, 0, 1);
-      p.moveIntensity = lerp(p.moveIntensity, targetIntensity, dt * 10);
     }
 
+    const prevX = p.x;
+    const prevY = p.y;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
 
@@ -967,10 +997,19 @@
       }
     }
 
-    // Resolve collisions against arena walls and steel obstacles
-    constrainCircleToArena(p);
+    // Enforce movement boundaries and stop inward velocity on solid obstacles
+    constrainCircleToArena(p, true);
     for (const ob of level.obstacles) {
-      resolveCircleRect(p, ob);
+      resolveCircleRect(p, ob, true);
+    }
+
+    // Derive actual post-collision speed so worker stops walking animation against walls
+    const actualSpeed = dt > 0 ? Math.hypot(p.x - prevX, p.y - prevY) / dt : 0;
+    const refMax = p.overclockTimer > 0 ? 320 : 280;
+    const targetIntensity = clamp(actualSpeed / refMax, 0, 1);
+    p.moveIntensity = lerp(p.moveIntensity, targetIntensity, Math.min(1, dt * 14));
+    if (p.moveIntensity > 0.08 && p.dashActiveTimer <= 0) {
+      p.walkCycle += dt * (6 + 6.5 * p.moveIntensity);
     }
 
     // Weapon firing (Left Mouse Button or KeyJ)
@@ -986,6 +1025,79 @@
       p.animState = 'walking';
     } else {
       p.animState = 'idle';
+    }
+  }
+
+  function updateMachinery(dt) {
+    for (const m of state.machinery) {
+      if (m.cooldown > 0) m.cooldown = Math.max(0, m.cooldown - dt);
+      if (m.activeFlash > 0) m.activeFlash = Math.max(0, m.activeFlash - dt * 2.2);
+    }
+
+    if (input.interactBuffered) {
+      input.interactBuffered = false;
+      const p = state.player;
+      const nearest = findNearestInteractableMachine(p.x, p.y);
+      if (nearest) {
+        interactWithMachinery(nearest);
+      }
+    }
+  }
+
+  function findNearestInteractableMachine(px, py) {
+    let best = null;
+    let bestDist = 48;
+    for (const m of state.machinery) {
+      const closestX = clamp(px, m.x, m.x + m.w);
+      const closestY = clamp(py, m.y, m.y + m.h);
+      const dist = Math.hypot(px - closestX, py - closestY);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  function interactWithMachinery(machine) {
+    const p = state.player;
+    if (machine.cooldown > 0) {
+      spawnFloatingText(machine.x + machine.w / 2, machine.y - 12, `RECHARGING ${Math.ceil(machine.cooldown)}s`, '#94a3b8');
+      playSfx('ui');
+      return;
+    }
+
+    machine.cooldown = machine.maxCooldown;
+    machine.activeFlash = 1.0;
+
+    p.workTimer = 0.42;
+    p.heat = 0;
+    p.overheated = false;
+    p.overheatTimer = 0;
+    p.hp = Math.min(p.maxHp, p.hp + 10);
+    state.score += 150;
+    if (state.levelTimeRemaining > 1.0) {
+      state.levelTimeRemaining = Math.max(0.5, state.levelTimeRemaining - 2.0);
+    }
+
+    const cx = machine.x + machine.w / 2;
+    const cy = machine.y + machine.h / 2;
+
+    playSfx('vent');
+    addCameraShake(4);
+    spawnShockwave(cx, cy, 110, '#22d3ee');
+    spawnBurst(cx, cy, 14, '#67e8f9', 160);
+    spawnFloatingText(cx, machine.y - 16, 'VALVE VENTED! +10 HULL / -2s', '#22d3ee');
+
+    // Push back nearby enemies when autoclave vents steam
+    for (const e of state.enemies) {
+      const dist = Math.hypot(e.x - cx, e.y - cy);
+      if (dist < 115 && dist > 0.01) {
+        const push = (1 - dist / 115) * 340;
+        e.vx += ((e.x - cx) / dist) * push;
+        e.vy += ((e.y - cy) / dist) * push;
+        e.hp -= 15;
+      }
     }
   }
 
@@ -1843,20 +1955,24 @@
     return dx * dx + dy * dy < r * r;
   }
 
-  function resolveCircleRect(entity, rect) {
+  function resolveCircleRect(entity, rect, stopInwardVelocity) {
     const closestX = clamp(entity.x, rect.x, rect.x + rect.w);
     const closestY = clamp(entity.y, rect.y, rect.y + rect.h);
     const dx = entity.x - closestX;
     const dy = entity.y - closestY;
     const distSq = dx * dx + dy * dy;
 
-    if (distSq >= entity.radius * entity.radius) return;
+    if (distSq >= entity.radius * entity.radius) return false;
 
     const dist = Math.sqrt(distSq);
+    let nx = 0;
+    let ny = 0;
     if (dist > 0.0001) {
+      nx = dx / dist;
+      ny = dy / dist;
       const overlap = entity.radius - dist;
-      entity.x += (dx / dist) * overlap;
-      entity.y += (dy / dist) * overlap;
+      entity.x += nx * overlap;
+      entity.y += ny * overlap;
     } else {
       // Center inside rect fallback: push out along nearest edge
       const leftPen = entity.x - rect.x;
@@ -1864,16 +1980,52 @@
       const topPen = entity.y - rect.y;
       const bottomPen = rect.y + rect.h - entity.y;
       const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
-      if (minPen === leftPen) entity.x = rect.x - entity.radius;
-      else if (minPen === rightPen) entity.x = rect.x + rect.w + entity.radius;
-      else if (minPen === topPen) entity.y = rect.y - entity.radius;
-      else entity.y = rect.y + rect.h + entity.radius;
+      if (minPen === leftPen) {
+        entity.x = rect.x - entity.radius;
+        nx = -1;
+      } else if (minPen === rightPen) {
+        entity.x = rect.x + rect.w + entity.radius;
+        nx = 1;
+      } else if (minPen === topPen) {
+        entity.y = rect.y - entity.radius;
+        ny = -1;
+      } else {
+        entity.y = rect.y + rect.h + entity.radius;
+        ny = 1;
+      }
     }
+
+    if (stopInwardVelocity) {
+      const inward = entity.vx * nx + entity.vy * ny;
+      if (inward < 0) {
+        entity.vx -= inward * nx;
+        entity.vy -= inward * ny;
+      }
+    }
+    return true;
   }
 
-  function constrainCircleToArena(entity) {
-    entity.x = clamp(entity.x, ARENA.x + entity.radius, ARENA.x + ARENA.w - entity.radius);
-    entity.y = clamp(entity.y, ARENA.y + entity.radius, ARENA.y + ARENA.h - entity.radius);
+  function constrainCircleToArena(entity, stopInwardVelocity) {
+    const minX = ARENA.x + entity.radius;
+    const maxX = ARENA.x + ARENA.w - entity.radius;
+    const minY = ARENA.y + entity.radius;
+    const maxY = ARENA.y + ARENA.h - entity.radius;
+
+    if (entity.x < minX) {
+      entity.x = minX;
+      if (stopInwardVelocity && entity.vx < 0) entity.vx = 0;
+    } else if (entity.x > maxX) {
+      entity.x = maxX;
+      if (stopInwardVelocity && entity.vx > 0) entity.vx = 0;
+    }
+
+    if (entity.y < minY) {
+      entity.y = minY;
+      if (stopInwardVelocity && entity.vy < 0) entity.vy = 0;
+    } else if (entity.y > maxY) {
+      entity.y = maxY;
+      if (stopInwardVelocity && entity.vy > 0) entity.vy = 0;
+    }
   }
 
   function pointToSegmentDistance(px, py, x1, y1, x2, y2) {
@@ -2304,9 +2456,15 @@
 
   function renderObstacles(ctx, level) {
     const t = state.timeElapsed;
-    for (const ob of level.obstacles) {
+    const p = state.player;
+    const nearest = state.gameState === GAME_STATES.PLAYING ? findNearestInteractableMachine(p.x, p.y) : null;
+    const machines = state.machinery.length === level.obstacles.length ? state.machinery : level.obstacles;
+
+    for (const ob of machines) {
       const cx = ob.x + ob.w / 2;
       const cy = ob.y + ob.h / 2;
+      const isNearest = nearest && nearest.index === ob.index;
+      const isReady = (ob.cooldown || 0) <= 0;
 
       // Drop shadow
       ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
@@ -2326,9 +2484,9 @@
         ctx.fillRect(fx, ob.y + ob.h - 9, 5, 6);
       }
 
-      // Outer steel bevel & hazard border
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
+      // Outer steel bevel & interaction highlight border
+      ctx.strokeStyle = isNearest ? (isReady ? '#22d3ee' : '#f59e0b') : '#64748b';
+      ctx.lineWidth = isNearest ? 2.8 : 2;
       ctx.strokeRect(ob.x, ob.y, ob.w, ob.h);
 
       // Side exhaust manifold pipes
@@ -2339,19 +2497,25 @@
       // Pressurized cylindrical autoclave hatch & bolted ring
       const hatchR = Math.min(ob.w, ob.h) * 0.26;
       ctx.fillStyle = '#1e2530';
-      ctx.strokeStyle = '#94a3b8';
+      ctx.strokeStyle = isReady ? '#94a3b8' : '#38bdf8';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(cx, cy, hatchR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // Animated magma/plasma core sight-glass
+      // Animated magma/plasma core sight-glass (shifts cool cyan while venting/recharging)
       const corePulse = 0.65 + 0.35 * Math.sin(t * 3.8 + ob.x);
       const coreGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, hatchR * 0.58);
-      coreGrad.addColorStop(0, '#fef08a');
-      coreGrad.addColorStop(0.55, `rgba(255, 110, 20, ${corePulse})`);
-      coreGrad.addColorStop(1, 'rgba(153, 27, 27, 0.85)');
+      if (!isReady || (ob.activeFlash || 0) > 0) {
+        coreGrad.addColorStop(0, '#cffafe');
+        coreGrad.addColorStop(0.55, 'rgba(34, 211, 238, 0.8)');
+        coreGrad.addColorStop(1, 'rgba(14, 116, 144, 0.9)');
+      } else {
+        coreGrad.addColorStop(0, '#fef08a');
+        coreGrad.addColorStop(0.55, `rgba(255, 110, 20, ${corePulse})`);
+        coreGrad.addColorStop(1, 'rgba(153, 27, 27, 0.85)');
+      }
       ctx.fillStyle = coreGrad;
       ctx.beginPath();
       ctx.arc(cx, cy, hatchR * 0.56, 0, Math.PI * 2);
@@ -2364,6 +2528,41 @@
       ctx.textBaseline = 'middle';
       ctx.fillText(ob.label, cx, ob.y + ob.h - 11);
       ctx.textBaseline = 'alphabetic';
+
+      // Interactive [E] prompt badge when player is within reach (supports both E key & mouse click)
+      if (isNearest) {
+        const badgeW = isReady ? 102 : 98;
+        const badgeH = 22;
+        const bx = cx - badgeW / 2;
+        const by = ob.y - 28;
+        const label = isReady ? '[E] VENT STEAM' : `WAIT ${Math.ceil(ob.cooldown)}s`;
+        const accent = isReady ? '#22d3ee' : '#94a3b8';
+
+        state.uiButtons.push({
+          id: `machinery_btn_${ob.index}`,
+          x: bx,
+          y: by,
+          w: badgeW,
+          h: badgeH,
+          onClick: () => interactWithMachinery(ob)
+        });
+
+        const hovered = input.hoveredButtonId === `machinery_btn_${ob.index}`;
+        ctx.fillStyle = hovered ? '#1e293b' : 'rgba(9, 12, 16, 0.92)';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, badgeW, badgeH, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = accent;
+        ctx.font = 'bold 11px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, cx, by + badgeH / 2 + 0.5);
+        ctx.textBaseline = 'alphabetic';
+      }
     }
   }
 
@@ -2955,8 +3154,8 @@
     // Controls legend
     ctx.textAlign = 'right';
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '12px Consolas, monospace';
-    ctx.fillText('WASD/ARROWS: MOVE   |   MOUSE + LMB: AIM & FIRE   |   SPACE/RMB: VENT DASH   |   P/ESC: PAUSE   |   M: MUTE', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
+    ctx.font = '11.5px Consolas, monospace';
+    ctx.fillText('WASD/ARROWS: MOVE  |  MOUSE + LMB: AIM & FIRE  |  E: INTERACT  |  SPACE/RMB: DASH  |  P/ESC: PAUSE  |  M: MUTE', LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 18);
   }
 
   function drawGauge(ctx, x, y, w, h, ratio, color, label) {
@@ -3547,10 +3746,10 @@
 
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '13px Consolas, monospace';
-    ctx.fillText('WASD / ARROW KEYS   : Move Coolant Rig around steel cover', px + 54, py + 110);
+    ctx.fillText('WASD / ARROW KEYS   : Move worker smoothly around steel cover', px + 54, py + 110);
     ctx.fillText('MOUSE + LEFT CLICK  : Aim & fire Cryo-Suppressor bolts (or press J)', px + 54, py + 134);
-    ctx.fillText('SPACE / RIGHT CLICK : Vent Dash — cools heat & knocks back hazards', px + 54, py + 158);
-    ctx.fillText('P / ESC  |  M       : Pause autoclave cycle  |  Mute / Unmute SFX', px + 54, py + 182);
+    ctx.fillText('E / CLICK PROMPT    : Vent nearby Autoclave machinery (+Hull, -Heat)', px + 54, py + 158);
+    ctx.fillText('SPACE / RIGHT CLICK : Vent Dash  |  P/ESC: Pause  |  M: Mute SFX', px + 54, py + 182);
 
     // Tactical guide box
     ctx.fillStyle = '#0c1015';
