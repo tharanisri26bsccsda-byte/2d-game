@@ -285,6 +285,13 @@
         traysSterilized: 0,
         trayProgress: 0
       },
+      traySystem: {
+        activeTray: null,
+        exitingTrays: [],
+        completedCount: 0,
+        failedCount: 0,
+        completionDelayTimer: 0
+      },
       particles: [],
       scorchMarks: [],
       floatingTexts: []
@@ -778,8 +785,8 @@
       activeFlash: 0
     }));
     state.valves = [
-      { id: 'V-1', label: 'VALVE W', x: 508, y: 372, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
-      { id: 'V-2', label: 'VALVE E', x: 772, y: 372, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 },
+      { id: 'V-1', label: 'VALVE W', x: 508, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
+      { id: 'V-2', label: 'VALVE E', x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 },
       { id: 'V-3', label: 'VALVE N', x: 640, y: 268, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: -1 },
       { id: 'V-4', label: 'VALVE S', x: 640, y: 476, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 0, dirY: 1 }
     ];
@@ -791,6 +798,13 @@
       surgeFlash: 0,
       traysSterilized: 0,
       trayProgress: 0
+    };
+    state.traySystem = {
+      activeTray: createSealedTray(1, 6.0),
+      exitingTrays: [],
+      completedCount: 0,
+      failedCount: 0,
+      completionDelayTimer: 0
     };
     state.particles = [];
     state.scorchMarks = [];
@@ -1143,39 +1157,8 @@
         }
       }
 
-      // Sterilize sealed trays while pressure stays inside the SAFE pressure zone (35% - 75%)
-      const zone = getPressureZone(ac.pressure);
-      const targetTrays = level.targetTrays || 3;
-      if (zone === 'SAFE' && ac.traysSterilized < targetTrays) {
-        const trayDuration = 6.0;
-        ac.trayProgress += dt / trayDuration;
-        if (ac.trayProgress >= 1) {
-          ac.trayProgress -= 1;
-          ac.traysSterilized += 1;
-          state.score += 250;
-          state.player.hp = Math.min(state.player.maxHp, state.player.hp + 8);
-          playSfx('pickup');
-          spawnShockwave(mainMachine.x + mainMachine.w / 2, mainMachine.y + mainMachine.h / 2, 120, '#10b981');
-          spawnFloatingText(
-            mainMachine.x + mainMachine.w / 2,
-            mainMachine.y - 26,
-            `TRAY ${ac.traysSterilized}/${targetTrays} STERILIZED! +250`,
-            '#34d399'
-          );
-
-          if (ac.traysSterilized >= targetTrays) {
-            const timeBonus = Math.ceil(state.levelTimeRemaining) * 10;
-            state.score += 500 * level.id + timeBonus;
-            playSfx('clear');
-            if (state.levelIndex + 1 >= LEVELS.length) {
-              setGameState(GAME_STATES.VICTORY);
-            } else {
-              setGameState(GAME_STATES.LEVEL_COMPLETE);
-            }
-            return;
-          }
-        }
-      }
+      // Update moving Sealed Industrial Trays through the autoclave sterilization process
+      updateTraySystem(dt, level, mainMachine, ac);
     }
 
     if (input.interactBuffered) {
@@ -1188,6 +1171,164 @@
         activateSteamValve(nearestValve);
       } else if (nearestMachine) {
         interactWithMachinery(nearestMachine);
+      }
+    }
+  }
+
+  function createSealedTray(trayNum, duration) {
+    return {
+      number: trayNum,
+      stage: 'ENTERING',
+      status: 'ENTERING',
+      x: 462,
+      y: ARENA.y + ARENA.h / 2,
+      elapsed: 0,
+      requiredDuration: duration || 6.0,
+      outOfBandTimer: 0,
+      stampScale: 0,
+      flash: 0,
+      alpha: 1
+    };
+  }
+
+  function updateTraySystem(dt, level, mainMachine, ac) {
+    const ts = state.traySystem;
+    if (!ts) return;
+    const targetTrays = level.targetTrays || 3;
+    const centerX = mainMachine.x + mainMachine.w / 2;
+    const centerY = mainMachine.y + mainMachine.h / 2;
+
+    // Update exiting trays (moving out right discharge rail with success/failure animation)
+    for (let i = ts.exitingTrays.length - 1; i >= 0; i--) {
+      const et = ts.exitingTrays[i];
+      et.x += 135 * dt;
+      if (et.flash > 0) et.flash = Math.max(0, et.flash - dt * 1.8);
+      if (et.stampScale < 1) et.stampScale = Math.min(1, et.stampScale + dt * 5);
+      if (et.x > 795) {
+        et.alpha = Math.max(0, et.alpha - dt * 2.5);
+      }
+      if (et.alpha <= 0 || et.x > 828) {
+        ts.exitingTrays.splice(i, 1);
+      }
+    }
+
+    // Handle sector completion celebration delay so player sees final tray animate out
+    if (ts.completionDelayTimer > 0) {
+      ts.completionDelayTimer -= dt;
+      if (ts.completionDelayTimer <= 0) {
+        const timeBonus = Math.ceil(state.levelTimeRemaining) * 10;
+        state.score += 500 * level.id + timeBonus;
+        playSfx('clear');
+        if (state.levelIndex + 1 >= LEVELS.length) {
+          setGameState(GAME_STATES.VICTORY);
+        } else {
+          setGameState(GAME_STATES.LEVEL_COMPLETE);
+        }
+      }
+      return;
+    }
+
+    const tray = ts.activeTray;
+    if (!tray) return;
+
+    if (tray.flash > 0) tray.flash = Math.max(0, tray.flash - dt * 2.4);
+
+    if (tray.stage === 'ENTERING') {
+      tray.status = 'ENTERING';
+      tray.x = Math.min(centerX, tray.x + 175 * dt);
+      ac.trayProgress = 0;
+      if (tray.x >= centerX - 2) {
+        tray.x = centerX;
+        tray.stage = 'IN_CHAMBER';
+        tray.status = 'STERILIZING';
+      }
+      return;
+    }
+
+    // Inside chamber: strictly require SAFE PRESSURE BAND (35% - 74%) for required duration
+    const zone = getPressureZone(ac.pressure);
+    if (zone === 'SAFE') {
+      tray.status = 'STERILIZING';
+      tray.outOfBandTimer = Math.max(0, tray.outOfBandTimer - dt * 1.4);
+      tray.elapsed += dt;
+      ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
+
+      // Continuous sterilization steam wisps from top autoclave exhaust stacks
+      if (Math.random() < dt * 10) {
+        spawnSmokePuff(
+          mainMachine.x + (Math.random() < 0.5 ? 36 : mainMachine.w - 36),
+          mainMachine.y - 10,
+          (Math.random() - 0.5) * 20,
+          -34 - Math.random() * 20,
+          5,
+          20,
+          0.75,
+          'rgba(167, 243, 208, 0.25)'
+        );
+      }
+
+      if (tray.elapsed >= tray.requiredDuration) {
+        // Successful Sterilization!
+        tray.status = 'STERILIZED';
+        tray.stage = 'EXITING';
+        tray.flash = 1.0;
+        tray.stampScale = 0.2;
+
+        ts.completedCount += 1;
+        state.totalTraysCompleted += 1;
+        ac.traysSterilized = ts.completedCount;
+        ac.trayProgress = 0;
+        ac.ventTimer = Math.max(ac.ventTimer, 1.35);
+
+        state.score += 250;
+        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 8);
+        playSfx('sterilized');
+        spawnShockwave(centerX, centerY, 130, '#10b981');
+        spawnBurst(centerX, centerY, 16, '#34d399', 180);
+        spawnFloatingText(
+          centerX,
+          mainMachine.y - 26,
+          `TRAY #${tray.number} STERILIZED! (${ts.completedCount}/${targetTrays}) +250`,
+          '#34d399'
+        );
+
+        ts.exitingTrays.push(tray);
+
+        if (ts.completedCount >= targetTrays) {
+          ts.activeTray = null;
+          ts.completionDelayTimer = 0.95;
+        } else {
+          ts.activeTray = createSealedTray(ts.completedCount + 1, tray.requiredDuration);
+        }
+      }
+    } else {
+      // Pressure outside SAFE band: Unstable -> Failure if not restored within 1.15s
+      tray.status = 'UNSTABLE';
+      tray.outOfBandTimer += dt;
+      ac.trayProgress = clamp(tray.elapsed / tray.requiredDuration, 0, 1);
+
+      if (tray.outOfBandTimer >= 1.15) {
+        // Failure feedback: tray spoiled, progress reset, failed tray ejected
+        tray.status = 'FAILED';
+        tray.stage = 'EXITING';
+        tray.flash = 1.0;
+        tray.stampScale = 0.2;
+        ts.failedCount += 1;
+        ac.trayProgress = 0;
+
+        playSfx('fail');
+        addCameraShake(4.5);
+        spawnShockwave(centerX, centerY, 105, '#ff3b2f');
+        spawnBurst(centerX, centerY, 12, '#ff4d2e', 150);
+        spawnFloatingText(
+          centerX,
+          mainMachine.y - 26,
+          `TRAY #${tray.number} FAILED! KEEP SAFE PRESSURE`,
+          '#ff3b2f'
+        );
+
+        ts.exitingTrays.push(tray);
+        ts.activeTray = createSealedTray(tray.number, tray.requiredDuration);
       }
     }
   }
@@ -2484,6 +2625,7 @@
     renderScorchMarks(ctx);
     renderHazards(ctx);
     renderValves(ctx);                                  // Pipe-linked interactive steam valves around autoclave
+    renderSealedTrays(ctx, level);                      // Sealed industrial trays moving through autoclave rails
     renderPickups(ctx);
     renderObstacles(ctx, level);                        // Layer 3: Large Autoclave Machines & Gameplay Entities
     renderEnemies(ctx);
@@ -3251,18 +3393,20 @@
       const isNearest = nearestValve && nearestValve.id === v.id;
 
       // Steel feeder pipe linking valve directly to the central Main Autoclave
+      const tx = v.dirX !== 0 ? (v.dirX < 0 ? 568 : 712) : v.x;
+      const ty = v.dirY !== 0 ? (v.dirY < 0 ? 304 : 440) : v.y;
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 10;
       ctx.beginPath();
       ctx.moveTo(v.x, v.y);
-      ctx.lineTo(centerX, centerY);
+      ctx.lineTo(tx, ty);
       ctx.stroke();
 
       ctx.strokeStyle = isOpen ? 'rgba(34, 211, 238, 0.7)' : 'rgba(255, 123, 28, 0.38)';
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(v.x, v.y);
-      ctx.lineTo(centerX, centerY);
+      ctx.lineTo(tx, ty);
       ctx.stroke();
 
       // Ground interaction indicator pulse ring
@@ -3349,6 +3493,100 @@
         ctx.textBaseline = 'alphabetic';
       }
     }
+  }
+
+  function renderSealedTrays(ctx) {
+    const ts = state.traySystem;
+    if (!ts) return;
+    const cy = ARENA.y + ARENA.h / 2;
+
+    // Intake & Discharge Steel Tray Conveyor Rails flanking the Main Autoclave
+    ctx.fillStyle = '#151a22';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(450, cy - 14, 118, 28);
+    ctx.strokeRect(450, cy - 14, 118, 28);
+    ctx.fillRect(712, cy - 14, 118, 28);
+    ctx.strokeRect(712, cy - 14, 118, 28);
+
+    // Rail direction arrows
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+    ctx.lineWidth = 1.8;
+    for (const rx of [474, 506, 538, 740, 772, 804]) {
+      ctx.beginPath();
+      ctx.moveTo(rx - 5, cy - 6);
+      ctx.lineTo(rx + 5, cy);
+      ctx.lineTo(rx - 5, cy + 6);
+      ctx.stroke();
+    }
+
+    // Draw moving trays (entering on left rail, exiting on right rail)
+    if (ts.activeTray && ts.activeTray.stage === 'ENTERING') {
+      drawSealedTraySprite(ctx, ts.activeTray);
+    }
+    for (const et of ts.exitingTrays) {
+      drawSealedTraySprite(ctx, et);
+    }
+  }
+
+  function drawSealedTraySprite(ctx, tray) {
+    ctx.save();
+    ctx.globalAlpha = tray.alpha;
+    ctx.translate(tray.x, tray.y);
+
+    const isSuccess = tray.status === 'STERILIZED';
+    const isFailed = tray.status === 'FAILED';
+    const rimColor = isSuccess ? '#10b981' : isFailed ? '#ef4444' : '#38bdf8';
+
+    // Glow aura on completion / failure
+    if (isSuccess || isFailed) {
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 28);
+      aura.addColorStop(0, isSuccess ? 'rgba(16, 185, 129, 0.55)' : 'rgba(239, 68, 68, 0.55)');
+      aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(-15, -9, 32, 22);
+
+    // Sealed metallic tray case
+    ctx.fillStyle = isSuccess ? '#064e3b' : isFailed ? '#450a0a' : '#334155';
+    ctx.strokeStyle = rimColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-16, -11, 32, 22, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Twin locking clasps on top & bottom edges
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(-10, -13, 5, 3);
+    ctx.fillRect(5, -13, 5, 3);
+    ctx.fillRect(-10, 10, 5, 3);
+    ctx.fillRect(5, 10, 5, 3);
+
+    // Batch label or status stamp
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (isSuccess) {
+      ctx.scale(0.8 + 0.3 * tray.stampScale, 0.8 + 0.3 * tray.stampScale);
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 10px Consolas, monospace';
+      ctx.fillText('OK', 0, 0.5);
+    } else if (isFailed) {
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 10px Consolas, monospace';
+      ctx.fillText('FAIL', 0, 0.5);
+    } else {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 9.5px Consolas, monospace';
+      ctx.fillText(`T${tray.number}`, 0, 0.5);
+    }
+    ctx.restore();
   }
 
   function renderPickups(ctx) {
@@ -3768,22 +4006,36 @@
     const heatColor = p.overheated ? '#ff2a3a' : p.heat > 70 ? '#f59e0b' : '#ff7b1c';
     drawGauge(ctx, 24, 41, 240, 14, p.heat / p.maxHeat, heatColor, p.overheated ? 'OVERHEATED' : 'THERMAL LOAD');
 
-    // 3-Zone Pressure Meter (LOW / SAFE / DANGER) + Sealed Tray Sterilization Bar
+    // 3-Zone Pressure Meter (LOW / SAFE / DANGER) + Sealed Tray Sterilization Progress Meter
     const ac = state.mainAutoclave;
+    const ts = state.traySystem;
     if (ac) {
       drawThreeZonePressureMeter(ctx, 274, 11, 192, 23, ac.displayPressure, ac.pressure);
 
       const targetTrays = level.targetTrays || 3;
-      const zone = getPressureZone(ac.pressure);
+      const tray = ts ? ts.activeTray : null;
+      const completed = ts ? ts.completedCount : ac.traysSterilized;
+      const status = tray ? tray.status : 'COMPLETE';
+      const trayColor =
+        status === 'STERILIZING'
+          ? '#10b981'
+          : status === 'UNSTABLE'
+          ? '#ef4444'
+          : status === 'ENTERING'
+          ? '#38bdf8'
+          : '#34d399';
       const trayText =
-        zone === 'SAFE'
-          ? `TRAYS ${ac.traysSterilized}/${targetTrays}  STERILIZING`
-          : `TRAYS ${ac.traysSterilized}/${targetTrays}  PAUSED (${zone})`;
-      const trayColor = zone === 'SAFE' ? '#10b981' : zone === 'DANGER' ? '#ef4444' : '#38bdf8';
+        status === 'UNSTABLE'
+          ? `TRAY ${completed}/${targetTrays} UNSTABLE!`
+          : status === 'ENTERING'
+          ? `TRAY ${completed}/${targetTrays} LOADING...`
+          : status === 'COMPLETE'
+          ? `TRAYS ${completed}/${targetTrays} COMPLETE!`
+          : `TRAY ${completed}/${targetTrays} STERILIZING`;
       drawGauge(ctx, 274, 39, 192, 18, ac.trayProgress, trayColor, trayText);
     }
 
-    // Center Sector & Cycle Timer Plaque
+    // Center Sector, Cycle Timer & Tray Status Indicator Pips
     ctx.fillStyle = '#1b222c';
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 1.5;
@@ -3795,12 +4047,30 @@
     ctx.textAlign = 'center';
     ctx.fillStyle = '#f2b705';
     ctx.font = 'bold 12px Consolas, monospace';
-    ctx.fillText(`${level.code} // ${level.name}`, LOGICAL_WIDTH / 2, 24);
+    ctx.fillText(`${level.code} // ${level.name}`, LOGICAL_WIDTH / 2, 22);
 
     const isOvertime = state.levelTimeRemaining <= 0;
     ctx.fillStyle = isOvertime || state.levelTimeRemaining <= 10 ? '#ff4d2e' : '#f8fafc';
-    ctx.font = 'bold 21px Consolas, monospace';
-    ctx.fillText(isOvertime ? 'OVERTIME — FINISH TRAYS' : `CYCLE ${formatTimer(state.levelTimeRemaining)}`, LOGICAL_WIDTH / 2, 48);
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillText(isOvertime ? 'OVERTIME — FINISH TRAYS' : `CYCLE ${formatTimer(state.levelTimeRemaining)}`, LOGICAL_WIDTH / 2, 41);
+
+    // Miniature Sealed Tray Status Indicator Slots
+    const totalSlots = level.targetTrays || 3;
+    const completedSlots = ts ? ts.completedCount : 0;
+    const pipW = 18;
+    const gap = 5;
+    const rowW = totalSlots * pipW + (totalSlots - 1) * gap;
+    const startX = LOGICAL_WIDTH / 2 - rowW / 2;
+    for (let s = 0; s < totalSlots; s++) {
+      const px = startX + s * (pipW + gap);
+      const isDone = s < completedSlots;
+      const isActive = s === completedSlots && ts && ts.activeTray;
+      ctx.fillStyle = isDone ? '#10b981' : isActive ? '#0ea5e9' : '#0f172a';
+      ctx.strokeStyle = isDone ? '#6ee7b7' : isActive ? '#7dd3fc' : '#475569';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(px, 47, pipW, 8);
+      ctx.strokeRect(px, 47, pipW, 8);
+    }
 
     // Score, Combo & Valve Activation Counter (Right-Center)
     ctx.textAlign = 'right';
@@ -4678,7 +4948,7 @@
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '15px Consolas, monospace';
-      ctx.fillText(`Score: ${state.score}  |  Neutralized: ${state.kills}  |  Valves: ${state.valvesActivated}`, LOGICAL_WIDTH / 2, py + 152);
+      ctx.fillText(`Score: ${state.score}  |  Trays: ${state.totalTraysCompleted}  |  Valves: ${state.valvesActivated}`, LOGICAL_WIDTH / 2, py + 152);
       ctx.fillStyle = '#94a3b8';
       ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 180);
 
@@ -4699,7 +4969,7 @@
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '14px Consolas, monospace';
-      ctx.fillText(`Neutralized: ${state.kills}  |  Valves: ${state.valvesActivated}  |  Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
+      ctx.fillText(`Trays Completed: ${state.totalTraysCompleted}  |  Valves: ${state.valvesActivated}  |  Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
 
       drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'NEW FOUNDRY RUN', '#22d3ee', startNewRun);
       drawModalButton(ctx, 'victory_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
