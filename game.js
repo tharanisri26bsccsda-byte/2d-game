@@ -75,8 +75,8 @@
         { x: 470, y: 496, w: 340, h: 52 }
       ],
       conveyors: [
-        { x: 450, y: 122, w: 380, h: 36, dirX: 1, dirY: 0, speed: 44 },
-        { x: 450, y: 586, w: 380, h: 36, dirX: -1, dirY: 0, speed: 44 }
+        { id: 'S1-CONV-N', x: 450, y: 118, w: 380, h: 48, dirX: 1, dirY: 0, speed: 48, lanes: 2, spawnInterval: 3.1 },
+        { id: 'S1-CONV-S', x: 450, y: 578, w: 380, h: 40, dirX: -1, dirY: 0, speed: 46, lanes: 1, spawnInterval: 2.9 }
       ],
       coolingPlatforms: [
         { x: 112, y: 320, w: 92, h: 104, label: 'QUENCH-W' },
@@ -134,8 +134,8 @@
         { x: 784, y: 520, w: 140, h: 60 }
       ],
       conveyors: [
-        { x: 114, y: 168, w: 36, h: 408, dirX: 0, dirY: 1, speed: 46 },
-        { x: 1130, y: 168, w: 36, h: 408, dirX: 0, dirY: -1, speed: 46 }
+        { id: 'S2-CONV-W', x: 108, y: 168, w: 48, h: 408, dirX: 0, dirY: 1, speed: 48, lanes: 2, spawnInterval: 3.0 },
+        { id: 'S2-CONV-E', x: 1124, y: 168, w: 48, h: 408, dirX: 0, dirY: -1, speed: 48, lanes: 2, spawnInterval: 3.0 }
       ],
       coolingPlatforms: [
         { x: 572, y: 136, w: 136, h: 86, label: 'SLAG-N' },
@@ -205,8 +205,8 @@
         { x: 1034, y: 150, w: 120, h: 444 }
       ],
       conveyors: [
-        { x: 320, y: 118, w: 640, h: 34, dirX: 1, dirY: 0, speed: 52 },
-        { x: 320, y: 592, w: 640, h: 34, dirX: -1, dirY: 0, speed: 52 }
+        { id: 'S3-CONV-N', x: 320, y: 114, w: 640, h: 46, dirX: 1, dirY: 0, speed: 54, lanes: 2, spawnInterval: 2.8 },
+        { id: 'S3-CONV-S', x: 320, y: 586, w: 640, h: 46, dirX: -1, dirY: 0, speed: 54, lanes: 2, spawnInterval: 2.8 }
       ],
       coolingPlatforms: [
         { x: 256, y: 326, w: 94, h: 92, label: 'COOL-W' },
@@ -276,6 +276,8 @@
       pickups: [],
       machinery: [],
       valves: [],
+      conveyors: [],
+      beltTrays: [],
       mainAutoclave: {
         pressure: 48,
         displayPressure: 48,
@@ -784,6 +786,7 @@
       maxCooldown: ob.isMainAutoclave ? 8 : 12,
       activeFlash: 0
     }));
+    initConveyorsForLevel(level);
     state.valves = [
       { id: 'V-1', label: 'VALVE W', x: 508, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: -1, dirY: 0 },
       { id: 'V-2', label: 'VALVE E', x: 772, y: 412, radius: 16, angle: 0, spinVel: 0, openTimer: 0, cooldown: 0, maxCooldown: 9, flash: 0, dirX: 1, dirY: 0 },
@@ -891,6 +894,7 @@
     updateLevelProgression(dt, level);
     updatePlayer(dt, level);
     updateMachinery(dt, level);
+    updateConveyorSystem(dt, level);
     updateProjectiles(dt);
     updateEnemies(dt, level);
     updateHazards(dt, level);
@@ -1498,6 +1502,187 @@
         e.hp -= 15;
       }
     }
+  }
+
+  // ============================================================================
+  // 8B. REUSABLE MULTI-LANE INDUSTRIAL CONVEYOR BELT SYSTEM
+  // ============================================================================
+
+  function initConveyorsForLevel(level) {
+    state.beltTrays = [];
+    const cfgs = level.conveyors || [];
+    state.conveyors = cfgs.map((cfg, idx) => {
+      const lanes = Math.max(1, cfg.lanes || 1);
+      const interval = cfg.spawnInterval || 3.2;
+      const laneTimers = [];
+      for (let l = 0; l < lanes; l++) {
+        laneTimers.push(0.4 + l * (interval * 0.45));
+      }
+      return {
+        ...cfg,
+        id: cfg.id || `CONV-${idx + 1}`,
+        lanes,
+        spawnInterval: interval,
+        laneTimers,
+        rollerPhase: 0,
+        nextTraySeq: 1
+      };
+    });
+
+    // Seed initial trays so belts look active on level entry
+    for (const cv of state.conveyors) {
+      for (let l = 0; l < cv.lanes; l++) {
+        spawnBeltTray(cv, l, 0.28 + l * 0.34);
+      }
+    }
+  }
+
+  function getConveyorLaneBounds(cv, laneIdx) {
+    const lanes = Math.max(1, cv.lanes || 1);
+    if (cv.dirX !== 0) {
+      const laneH = cv.h / lanes;
+      return {
+        x: cv.x,
+        y: cv.y + laneIdx * laneH,
+        w: cv.w,
+        h: laneH,
+        center: cv.y + (laneIdx + 0.5) * laneH
+      };
+    }
+    const laneW = cv.w / lanes;
+    return {
+      x: cv.x + laneIdx * laneW,
+      y: cv.y,
+      w: laneW,
+      h: cv.h,
+      center: cv.x + (laneIdx + 0.5) * laneW
+    };
+  }
+
+  function spawnBeltTray(cv, laneIdx, progressRatio) {
+    const lane = getConveyorLaneBounds(cv, laneIdx);
+    const tProg = clamp(progressRatio || 0, 0, 0.85);
+    const margin = 18;
+    let x = lane.center;
+    let y = lane.center;
+
+    if (cv.dirX !== 0) {
+      const startX = cv.dirX > 0 ? cv.x + margin : cv.x + cv.w - margin;
+      const endX = cv.dirX > 0 ? cv.x + cv.w - margin : cv.x + margin;
+      x = lerp(startX, endX, tProg);
+    } else {
+      const startY = cv.dirY > 0 ? cv.y + margin : cv.y + cv.h - margin;
+      const endY = cv.dirY > 0 ? cv.y + cv.h - margin : cv.y + margin;
+      y = lerp(startY, endY, tProg);
+    }
+
+    state.beltTrays.push({
+      conveyorId: cv.id,
+      laneIndex: laneIdx,
+      seq: cv.nextTraySeq++,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 10,
+      blocked: false,
+      stallTimer: 0,
+      alpha: 1
+    });
+  }
+
+  function updateConveyorSystem(dt, level) {
+    for (const cv of state.conveyors) {
+      cv.rollerPhase += cv.speed * dt * 0.08;
+
+      for (let l = 0; l < cv.lanes; l++) {
+        cv.laneTimers[l] -= dt;
+        if (cv.laneTimers[l] <= 0) {
+          cv.laneTimers[l] = cv.spawnInterval;
+          // Avoid spawning on top of an occupied entry zone
+          const entryBlocked = state.beltTrays.some((tr) => {
+            if (tr.conveyorId !== cv.id || tr.laneIndex !== l) return false;
+            if (cv.dirX !== 0) {
+              const entryX = cv.dirX > 0 ? cv.x + 18 : cv.x + cv.w - 18;
+              return Math.abs(tr.x - entryX) < 34;
+            }
+            const entryY = cv.dirY > 0 ? cv.y + 18 : cv.y + cv.h - 18;
+            return Math.abs(tr.y - entryY) < 34;
+          });
+          if (!entryBlocked && state.beltTrays.length < 28) {
+            spawnBeltTray(cv, l, 0);
+          }
+        }
+      }
+    }
+
+    for (let i = state.beltTrays.length - 1; i >= 0; i--) {
+      const tray = state.beltTrays[i];
+      const cv = state.conveyors.find((c) => c.id === tray.conveyorId);
+      if (!cv) {
+        state.beltTrays.splice(i, 1);
+        continue;
+      }
+
+      tray.vx = cv.dirX * cv.speed;
+      tray.vy = cv.dirY * cv.speed;
+      tray.x += tray.vx * dt;
+      tray.y += tray.vy * dt;
+      tray.blocked = false;
+
+      resolveBeltTrayCollisions(tray, cv, level);
+
+      if (tray.blocked) {
+        tray.stallTimer += dt;
+        if (Math.random() < dt * 3.5) {
+          spawnParticle(tray.x, tray.y, -tray.vx * 0.3, -tray.vy * 0.3, 0.22, 2, '#fbbf24');
+        }
+      } else {
+        tray.stallTimer = 0;
+      }
+
+      // Fade and recycle tray cleanly at exit roller
+      const pastExit =
+        (cv.dirX > 0 && tray.x > cv.x + cv.w - 12) ||
+        (cv.dirX < 0 && tray.x < cv.x + 12) ||
+        (cv.dirY > 0 && tray.y > cv.y + cv.h - 12) ||
+        (cv.dirY < 0 && tray.y < cv.y + 12);
+
+      if (pastExit) {
+        tray.alpha -= dt * 4.5;
+        if (tray.alpha <= 0) {
+          state.beltTrays.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  function resolveBeltTrayCollisions(tray, cv, level) {
+    // 1. Collision detection between belt trays and solid obstacles
+    for (const ob of level.obstacles) {
+      if (resolveCircleRect(tray, ob, false)) {
+        tray.blocked = true;
+      }
+    }
+
+    // 2. Prevent trays in the same conveyor lane from overlapping a stopped/leading tray
+    for (const other of state.beltTrays) {
+      if (other === tray || other.conveyorId !== tray.conveyorId || other.laneIndex !== tray.laneIndex) {
+        continue;
+      }
+      const dx = other.x - tray.x;
+      const dy = other.y - tray.y;
+      const ahead = dx * cv.dirX + dy * cv.dirY;
+      if (ahead > 0 && ahead < 26) {
+        const pushBack = 26 - ahead;
+        tray.x -= cv.dirX * pushBack;
+        tray.y -= cv.dirY * pushBack;
+        tray.blocked = true;
+      }
+    }
+
+    // 3. Keep trays smoothly clear of arena bounds
+    constrainCircleToArena(tray, false);
   }
 
   function triggerVentDash(p) {
@@ -2713,64 +2898,8 @@
   function renderFoundryAnimatedDetails(ctx, level) {
     const t = state.timeElapsed;
 
-    // 1. Animated Conveyor Belts
-    if (level.conveyors) {
-      for (const cv of level.conveyors) {
-        ctx.fillStyle = '#12161c';
-        ctx.fillRect(cv.x, cv.y, cv.w, cv.h);
-
-        // Belt side steel rails
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(cv.x, cv.y, cv.w, cv.h);
-
-        // Scrolling metallic treads & directional chevrons
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(cv.x + 2, cv.y + 2, cv.w - 4, cv.h - 4);
-        ctx.clip();
-
-        const spacing = 26;
-        const offset = (t * cv.speed) % spacing;
-
-        if (cv.dirX !== 0) {
-          ctx.strokeStyle = 'rgba(242, 183, 5, 0.38)';
-          ctx.lineWidth = 2;
-          const startX = cv.x - spacing + (cv.dirX > 0 ? offset : -offset);
-          for (let sx = startX; sx < cv.x + cv.w + spacing; sx += spacing) {
-            const tip = cv.dirX > 0 ? 7 : -7;
-            ctx.beginPath();
-            ctx.moveTo(sx - tip, cv.y + 7);
-            ctx.lineTo(sx + tip, cv.y + cv.h / 2);
-            ctx.lineTo(sx - tip, cv.y + cv.h - 7);
-            ctx.stroke();
-          }
-        } else {
-          ctx.strokeStyle = 'rgba(242, 183, 5, 0.38)';
-          ctx.lineWidth = 2;
-          const startY = cv.y - spacing + (cv.dirY > 0 ? offset : -offset);
-          for (let sy = startY; sy < cv.y + cv.h + spacing; sy += spacing) {
-            const tip = cv.dirY > 0 ? 7 : -7;
-            ctx.beginPath();
-            ctx.moveTo(cv.x + 7, sy - tip);
-            ctx.lineTo(cv.x + cv.w / 2, sy + tip);
-            ctx.lineTo(cv.x + cv.w - 7, sy - tip);
-            ctx.stroke();
-          }
-        }
-        ctx.restore();
-
-        // End drive rollers
-        ctx.fillStyle = '#475569';
-        if (cv.dirX !== 0) {
-          ctx.fillRect(cv.x - 3, cv.y + 3, 6, cv.h - 6);
-          ctx.fillRect(cv.x + cv.w - 3, cv.y + 3, 6, cv.h - 6);
-        } else {
-          ctx.fillRect(cv.x + 3, cv.y - 3, cv.w - 6, 6);
-          ctx.fillRect(cv.x + 3, cv.y + cv.h - 3, cv.w - 6, 6);
-        }
-      }
-    }
+    // 1. Animated Multi-Lane Industrial Conveyor Belts, Rollers, Motors & Belt Trays
+    renderConveyorSystem(ctx, level, t);
 
     // 2. Cooling Slag Platforms glowing thermal vents
     if (level.coolingPlatforms) {
@@ -2881,6 +3010,253 @@
     ctx.beginPath();
     ctx.arc(gx, gy, 1.8, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  function renderConveyorSystem(ctx, level, t) {
+    const conveyors = state.conveyors.length > 0 ? state.conveyors : level.conveyors || [];
+    for (const cv of conveyors) {
+      drawConveyorBelt(ctx, cv, t);
+      drawConveyorMotor(ctx, cv, t);
+    }
+
+    // Sealed Trays riding automatically along their assigned conveyor lanes
+    for (const tray of state.beltTrays) {
+      drawBeltSealedTray(ctx, tray);
+    }
+  }
+
+  function drawConveyorBelt(ctx, cv, t) {
+    const lanes = Math.max(1, cv.lanes || 1);
+    const isHoriz = cv.dirX !== 0;
+
+    // Outer steel conveyor chassis
+    ctx.fillStyle = '#11151b';
+    ctx.fillRect(cv.x, cv.y, cv.w, cv.h);
+
+    // Draw each conveyor lane independently (supports 1..N lanes)
+    for (let l = 0; l < lanes; l++) {
+      const lane = getConveyorLaneBounds(cv, l);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(lane.x + 2, lane.y + 2, lane.w - 4, lane.h - 4);
+      ctx.clip();
+
+      // Moving segmented metal belt slats
+      const slatStep = 14;
+      const slatOffset = (t * cv.speed) % (slatStep * 2);
+      if (isHoriz) {
+        const startX = lane.x - slatStep * 2 + (cv.dirX > 0 ? slatOffset : -slatOffset);
+        let idx = 0;
+        for (let sx = startX; sx < lane.x + lane.w + slatStep * 2; sx += slatStep) {
+          ctx.fillStyle = idx % 2 === 0 ? '#212832' : '#2a3340';
+          ctx.fillRect(sx, lane.y + 2, slatStep - 1, lane.h - 4);
+          ctx.fillStyle = '#0c1015';
+          ctx.fillRect(sx + slatStep - 1, lane.y + 2, 1.5, lane.h - 4);
+          idx++;
+        }
+
+        // Illuminated direction indicator chevrons
+        const chevStep = 36;
+        const chevOff = (t * cv.speed) % chevStep;
+        ctx.strokeStyle = 'rgba(242, 183, 5, 0.48)';
+        ctx.lineWidth = 1.8;
+        const cStart = lane.x - chevStep + (cv.dirX > 0 ? chevOff : -chevOff);
+        for (let cx = cStart; cx < lane.x + lane.w + chevStep; cx += chevStep) {
+          const tip = cv.dirX > 0 ? 5 : -5;
+          ctx.beginPath();
+          ctx.moveTo(cx - tip, lane.y + 5);
+          ctx.lineTo(cx + tip, lane.center);
+          ctx.lineTo(cx - tip, lane.y + lane.h - 5);
+          ctx.stroke();
+        }
+      } else {
+        const startY = lane.y - slatStep * 2 + (cv.dirY > 0 ? slatOffset : -slatOffset);
+        let idx = 0;
+        for (let sy = startY; sy < lane.y + lane.h + slatStep * 2; sy += slatStep) {
+          ctx.fillStyle = idx % 2 === 0 ? '#212832' : '#2a3340';
+          ctx.fillRect(lane.x + 2, sy, lane.w - 4, slatStep - 1);
+          ctx.fillStyle = '#0c1015';
+          ctx.fillRect(lane.x + 2, sy + slatStep - 1, lane.w - 4, 1.5);
+          idx++;
+        }
+
+        // Illuminated direction indicator chevrons
+        const chevStep = 36;
+        const chevOff = (t * cv.speed) % chevStep;
+        ctx.strokeStyle = 'rgba(242, 183, 5, 0.48)';
+        ctx.lineWidth = 1.8;
+        const cStart = lane.y - chevStep + (cv.dirY > 0 ? chevOff : -chevOff);
+        for (let cy = cStart; cy < lane.y + lane.h + chevStep; cy += chevStep) {
+          const tip = cv.dirY > 0 ? 5 : -5;
+          ctx.beginPath();
+          ctx.moveTo(lane.x + 5, cy - tip);
+          ctx.lineTo(lane.center, cy + tip);
+          ctx.lineTo(lane.x + lane.w - 5, cy - tip);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // Lane divider steel rail between parallel lanes
+      if (l > 0) {
+        ctx.fillStyle = '#64748b';
+        if (isHoriz) {
+          ctx.fillRect(cv.x, lane.y - 1.5, cv.w, 3);
+        } else {
+          ctx.fillRect(lane.x - 1.5, cv.y, 3, cv.h);
+        }
+      }
+    }
+
+    // Outer steel side rails
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(cv.x, cv.y, cv.w, cv.h);
+
+    // Animated rotating steel rollers at both ends & mid-span bearings
+    const rPhase = cv.rollerPhase || t * 3.5;
+    if (isHoriz) {
+      drawConveyorRoller(ctx, cv.x - 4, cv.y + 2, 8, cv.h - 4, true, rPhase);
+      drawConveyorRoller(ctx, cv.x + cv.w - 4, cv.y + 2, 8, cv.h - 4, true, rPhase);
+      // Mid-span axle bearings on outer rails
+      ctx.fillStyle = '#94a3b8';
+      for (let rx = cv.x + 64; rx < cv.x + cv.w - 32; rx += 64) {
+        ctx.fillRect(rx - 2, cv.y - 2, 4, 3);
+        ctx.fillRect(rx - 2, cv.y + cv.h - 1, 4, 3);
+      }
+    } else {
+      drawConveyorRoller(ctx, cv.x + 2, cv.y - 4, cv.w - 4, 8, false, rPhase);
+      drawConveyorRoller(ctx, cv.x + 2, cv.y + cv.h - 4, cv.w - 4, 8, false, rPhase);
+      ctx.fillStyle = '#94a3b8';
+      for (let ry = cv.y + 64; ry < cv.y + cv.h - 32; ry += 64) {
+        ctx.fillRect(cv.x - 2, ry - 2, 3, 4);
+        ctx.fillRect(cv.x + cv.w - 1, ry - 2, 3, 4);
+      }
+    }
+  }
+
+  function drawConveyorRoller(ctx, x, y, w, h, vertical, phase) {
+    ctx.fillStyle = '#475569';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Animated roller tread stripes showing cylinder spin
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.4;
+    const span = vertical ? h : w;
+    const step = 8;
+    const off = ((phase * 4) % step + step) % step;
+    for (let pos = off; pos < span - 2; pos += step) {
+      ctx.beginPath();
+      if (vertical) {
+        ctx.moveTo(x + 1.5, y + pos);
+        ctx.lineTo(x + w - 1.5, y + pos);
+      } else {
+        ctx.moveTo(x + pos, y + 1.5);
+        ctx.lineTo(x + pos, y + h - 1.5);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function drawConveyorMotor(ctx, cv, t) {
+    const isHoriz = cv.dirX !== 0;
+    const mw = 22;
+    const mh = 22;
+    let mx = 0;
+    let my = 0;
+
+    if (isHoriz) {
+      // Mount motor housing on outer side of drive end
+      mx = cv.dirX > 0 ? cv.x + cv.w - 28 : cv.x + 6;
+      my = cv.y < LOGICAL_HEIGHT / 2 ? cv.y - mh - 2 : cv.y + cv.h + 2;
+    } else {
+      mx = cv.x < LOGICAL_WIDTH / 2 ? cv.x - mw - 2 : cv.x + cv.w + 2;
+      my = cv.dirY > 0 ? cv.y + cv.h - 28 : cv.y + 6;
+    }
+
+    // Drive coupling shaft
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(mx + mw / 2 - 3, my + mh / 2 - 3, 6, 6);
+
+    // Motor casing with cooling fins
+    ctx.fillStyle = '#252f3d';
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(mx, my, mw, mh, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    for (let f = 4; f < mw - 4; f += 4) {
+      ctx.fillRect(mx + f, my + 2, 2, 4);
+    }
+
+    // Spinning rotor fan hub & copper coil rim
+    const rcx = mx + mw / 2;
+    const rcy = my + mh / 2 + 2;
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(rcx, rcy, 5.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(rcx, rcy);
+    ctx.rotate(t * (cv.speed * 0.14));
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(4, 0);
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, 4);
+    ctx.stroke();
+    ctx.restore();
+
+    // Active drive motor indicator LED
+    ctx.fillStyle = Math.sin(t * 6 + mx) > -0.3 ? '#10b981' : '#065f46';
+    ctx.beginPath();
+    ctx.arc(mx + mw - 4, my + 4, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawBeltSealedTray(ctx, tray) {
+    ctx.save();
+    ctx.globalAlpha = tray.alpha;
+    ctx.translate(tray.x, tray.y);
+
+    // Drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    ctx.fillRect(-9, -6, 20, 15);
+
+    // Sealed metallic tray shell
+    ctx.fillStyle = tray.blocked ? '#451a03' : '#334155';
+    ctx.strokeStyle = tray.blocked ? '#f59e0b' : '#38bdf8';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-10, -7.5, 20, 15, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Locking seal clasps
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(-6, -9, 3, 2);
+    ctx.fillRect(3, -9, 3, 2);
+    ctx.fillRect(-6, 7, 3, 2);
+    ctx.fillRect(3, 7, 3, 2);
+
+    // Center seal status stripe
+    ctx.fillStyle = tray.blocked ? '#ef4444' : '#22d3ee';
+    ctx.fillRect(-5, -2, 10, 4);
+
+    ctx.restore();
   }
 
   function renderScorchMarks(ctx) {
