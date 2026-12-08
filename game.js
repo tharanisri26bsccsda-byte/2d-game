@@ -272,9 +272,12 @@
       score: 0,
       highScore: loadHighScore(),
       kills: 0,
+      totalTraysCompleted: 0,
       valvesActivated: 0,
       levelValveActivations: 0,
       conveyorReversalBannerTimer: 0,
+      survivalTime: 0,
+      lastDamageCause: '',
       combo: 1,
       comboTimer: 0,
       spawnTimer: 0.6,
@@ -356,6 +359,10 @@
       dashDirX: 0,
       dashDirY: 0,
       invulnTimer: 0,
+      invulnMax: 0.85,
+      conveyorBumpCooldown: 0,
+      safeZoneActive: false,
+      dangerZoneActive: false,
       walkCycle: 0,
       recoil: 0,
       animState: 'idle',
@@ -861,6 +868,8 @@
     state.levelTimeRemaining = level.duration;
     state.levelValveActivations = 0;
     state.conveyorReversalBannerTimer = 0;
+    state.survivalTime = 0;
+    state.lastDamageCause = '';
     state.spawnTimer = 0.7;
     state.ventTimer = 2.6;
     state.slagTimer = 4.2;
@@ -995,9 +1004,14 @@
       state.player.overheatTimer = 0;
       state.player.dashCooldown = 0;
       state.player.dashActiveTimer = 0;
-      state.player.invulnTimer = 1.2;
+      state.player.invulnTimer = 1.4;
+      state.player.invulnMax = 1.4;
       state.player.vx = 0;
       state.player.vy = 0;
+    }
+    if (resetPlayerStats && state.player) {
+      state.player.invulnTimer = 1.4;
+      state.player.invulnMax = 1.4;
     }
 
     // Place player safely in bottom-center entry bay
@@ -1075,6 +1089,7 @@
     }
 
     const level = getCurrentLevelConfig();
+    state.survivalTime += dt;
 
     updateLevelProgression(dt, level);
     updatePlayer(dt, level);
@@ -1225,6 +1240,7 @@
     p.angle = Math.atan2(input.mouseY - p.y, input.mouseX - p.x);
 
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    if (p.conveyorBumpCooldown > 0) p.conveyorBumpCooldown = Math.max(0, p.conveyorBumpCooldown - dt);
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - dt);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     if (p.overclockTimer > 0) p.overclockTimer = Math.max(0, p.overclockTimer - dt);
@@ -1241,9 +1257,12 @@
         spawnFloatingText(p.x, p.y - 28, 'NOZZLE COOLED', '#22d3ee');
       }
     } else {
-      // Passive radiator cooling
-      const coolingRate = input.mouseLeftDown ? 10 : 28;
-      p.heat = Math.max(0, p.heat - dt * coolingRate);
+      // Passive radiator cooling (paused while standing directly over open molten grates)
+      const onMoltenGrate = Boolean(level.lavaGrates && level.lavaGrates.some((gr) => pointInRect(p.x, p.y, gr)));
+      if (!onMoltenGrate) {
+        const coolingRate = input.mouseLeftDown ? 10 : 28;
+        p.heat = Math.max(0, p.heat - dt * coolingRate);
+      }
     }
 
     // Trigger Vent Dash (Space or Right Click)
@@ -1295,7 +1314,9 @@
     p.x += p.vx * dt;
     p.y += p.vy * dt;
 
-    // Conveyor belt gentle transport drift & Cooling Slag Platform thermal quench
+    // Conveyor belt gentle transport drift + Safe Cooling Zones + Dangerous Molten Grates
+    p.safeZoneActive = false;
+    p.dangerZoneActive = false;
     if (p.dashActiveTimer <= 0) {
       if (level.conveyors) {
         for (const cv of level.conveyors) {
@@ -1309,7 +1330,31 @@
       if (level.coolingPlatforms) {
         for (const cp of level.coolingPlatforms) {
           if (pointInRect(p.x, p.y, cp)) {
-            p.heat = Math.max(0, p.heat - dt * 22);
+            p.safeZoneActive = true;
+            p.heat = Math.max(0, p.heat - dt * 26);
+            if (p.hp < p.maxHp) {
+              p.hp = Math.min(p.maxHp, p.hp + dt * 2.2);
+            }
+            if (Math.random() < dt * 8) {
+              spawnParticle(p.x + (Math.random() - 0.5) * 18, p.y + (Math.random() - 0.5) * 18, 0, -24, 0.4, 2.2, '#6ee7b7');
+            }
+            break;
+          }
+        }
+      }
+      if (!p.safeZoneActive && level.lavaGrates) {
+        for (const gr of level.lavaGrates) {
+          if (pointInRect(p.x, p.y, gr)) {
+            p.dangerZoneActive = true;
+            p.heat = Math.min(p.maxHeat, p.heat + dt * 13);
+            if (p.heat >= p.maxHeat && !p.overheated) {
+              p.overheated = true;
+              p.overheatTimer = 1.5;
+              spawnFloatingText(p.x, p.y - 24, 'GRATE OVERHEAT!', '#ff7b1c');
+            }
+            if (Math.random() < dt * 9) {
+              spawnParticle(p.x + (Math.random() - 0.5) * 18, p.y + (Math.random() - 0.5) * 18, (Math.random() - 0.5) * 20, -30, 0.35, 2.2, '#ff7b1c');
+            }
             break;
           }
         }
@@ -2498,11 +2543,12 @@
   }
 
   function findOpenFloorPoint(radius, level) {
-    for (let attempt = 0; attempt < 15; attempt++) {
+    for (let attempt = 0; attempt < 20; attempt++) {
       const x = ARENA.x + radius + 16 + Math.random() * (ARENA.w - (radius + 16) * 2);
       const y = ARENA.y + radius + 16 + Math.random() * (ARENA.h - (radius + 16) * 2);
       const hitsObstacle = level.obstacles.some((ob) => circleVsRect(x, y, radius + 8, ob));
-      if (!hitsObstacle) return { x, y };
+      const hitsSafeZone = (level.coolingPlatforms || []).some((cp) => circleVsRect(x, y, radius + 4, cp));
+      if (!hitsObstacle && !hitsSafeZone) return { x, y };
     }
     return { x: LOGICAL_WIDTH / 2, y: ARENA.y + ARENA.h / 2 };
   }
@@ -3039,7 +3085,7 @@
         }
       } else {
         if (circleVsCircle(proj, p)) {
-          damagePlayer(proj.damage);
+          damagePlayer(proj.damage, 'ENEMY PROJECTILE');
           spawnBurst(proj.x, proj.y, 6, '#ff6a00', 130);
           state.projectiles.splice(i, 1);
         }
@@ -3050,7 +3096,7 @@
     for (let i = state.enemies.length - 1; i >= 0; i--) {
       const e = state.enemies[i];
       if (circleVsCircle(p, e)) {
-        damagePlayer(e.damage);
+        damagePlayer(e.damage, e.type === 'canister' ? 'VOLATILE CANISTER' : 'FOUNDRY SWARM');
         const dx = e.x - p.x;
         const dy = e.y - p.y;
         const d = Math.hypot(dx, dy) || 1;
@@ -3059,24 +3105,51 @@
       }
     }
 
+    // 2B. Conveyor Sealed Belt Trays vs Player (physical separation + belt push without unfair damage)
+    for (const tray of state.beltTrays) {
+      if (tray.alpha < 0.45) continue;
+      const dx = p.x - tray.x;
+      const dy = p.y - tray.y;
+      const minD = p.radius + tray.radius;
+      const d = Math.hypot(dx, dy);
+      if (d < minD && d > 0.001) {
+        const nx = dx / d;
+        const ny = dy / d;
+        const push = minD - d;
+        p.x += nx * push;
+        p.y += ny * push;
+        p.vx += nx * 85 + tray.vx * 0.35;
+        p.vy += ny * 85 + tray.vy * 0.35;
+        tray.blocked = true;
+        if (p.conveyorBumpCooldown <= 0) {
+          p.conveyorBumpCooldown = 0.42;
+          playSfx('hit');
+          spawnBurst(tray.x, tray.y, 4, '#38bdf8', 95);
+        }
+      }
+    }
+    // Re-clamp player after conveyor tray push so worker never clips into obstacles or walls
+    constrainCircleToArena(p, true);
+    for (const ob of level.obstacles) {
+      resolveCircleRect(p, ob, true);
+    }
+
     // 3. Active Floor Vents, Mortar Zones & Cooling Slag Crust Hazards vs Player
     for (const h of state.hazards) {
       if (h.kind === 'slagCrust') {
         if (h.phase !== 'cracking' && h.phase !== 'breached') continue;
         const d = Math.hypot(p.x - h.x, p.y - h.y);
-        if (h.phase === 'breached' && h.isCritical && d < h.radius * 0.56 + p.radius * 0.35) {
-          triggerCriticalSlagFailure(h);
-          return;
+        if (h.phase === 'breached' && h.isCritical && d < h.radius * 0.54 + p.radius * 0.3 && p.invulnTimer <= 0 && p.dashActiveTimer <= 0) {
+          triggerCriticalSlagImpact(h, d);
+          continue;
         }
-        const hitDist = h.phase === 'breached' ? h.radius * 0.90 + p.radius * 0.45 : h.radius * 0.82 + p.radius * 0.35;
-        if (d < hitDist && h.damageTick <= 0 && p.invulnTimer <= 0) {
-          const dmg = h.phase === 'breached' ? (h.isCritical ? 28 : 22) : 14;
-          h.damageTick = 0.55;
-          p.heat = Math.min(p.maxHeat, p.heat + (h.phase === 'breached' ? 22 : 14));
+        const hitDist = h.phase === 'breached' ? h.radius * 0.86 + p.radius * 0.35 : h.radius * 0.78 + p.radius * 0.3;
+        if (d < hitDist && h.damageTick <= 0 && p.invulnTimer <= 0 && p.dashActiveTimer <= 0) {
+          const dmg = h.phase === 'breached' ? (h.isCritical ? 24 : 18) : 12;
+          h.damageTick = 0.65;
+          p.heat = Math.min(p.maxHeat, p.heat + (h.phase === 'breached' ? 20 : 12));
           playSfx('sizzle');
-          damagePlayer(dmg);
-          spawnFloatingText(p.x, p.y - 26, `-${dmg} SLAG BURN!`, '#ff7b1c');
-          // Gentle radial pushback off molten crust
+          damagePlayer(dmg, 'COOLING SLAG CRUST', 0.85);
           if (d > 0.01) {
             p.vx += ((p.x - h.x) / d) * 210;
             p.vy += ((p.y - h.y) / d) * 210;
@@ -3085,12 +3158,12 @@
         continue;
       }
 
-      if (h.state === 'active' && h.damageTick <= 0) {
+      if (h.state === 'active' && h.damageTick <= 0 && p.invulnTimer <= 0 && p.dashActiveTimer <= 0) {
         const d = Math.hypot(p.x - h.x, p.y - h.y);
-        if (d < h.radius + p.radius * 0.55) {
-          damagePlayer(14);
-          p.heat = Math.min(p.maxHeat, p.heat + 18);
-          h.damageTick = 0.45;
+        if (d < h.radius * 0.92 + p.radius * 0.45) {
+          damagePlayer(14, h.kind === 'mortar' ? 'MOLTEN MORTAR ZONE' : 'THERMAL GRATE VENT', 0.85);
+          p.heat = Math.min(p.maxHeat, p.heat + 16);
+          h.damageTick = 0.5;
         }
       }
     }
@@ -3103,9 +3176,9 @@
         const x2 = sw.cx + Math.cos(bladeAngle) * sw.length;
         const y2 = sw.cy + Math.sin(bladeAngle) * sw.length;
         const dist = pointToSegmentDistance(p.x, p.y, sw.cx, sw.cy, x2, y2);
-        if (dist < p.radius + 5) {
-          damagePlayer(18);
-          p.heat = Math.min(p.maxHeat, p.heat + 22);
+        if (dist < p.radius + 4) {
+          damagePlayer(18, 'THERMAL SWEEPER BEAM', 0.9);
+          p.heat = Math.min(p.maxHeat, p.heat + 20);
         }
       }
     }
@@ -3133,37 +3206,48 @@
     }
   }
 
-  function triggerCriticalSlagFailure(hazard) {
+  function triggerCriticalSlagImpact(hazard, dist) {
     const p = state.player;
-    if (p.invulnTimer > 0 || state.gameState !== GAME_STATES.PLAYING) return;
+    if (p.invulnTimer > 0 || p.dashActiveTimer > 0 || state.gameState !== GAME_STATES.PLAYING) return;
 
-    p.hp = 0;
-    state.failureReason = 'LETHAL MOLTEN SLAG BREACH';
-    state.flashAlpha = 0.6;
-    state.flashColor = '#ff3b2f';
-    addCameraShake(14);
-    playSfx('explode');
-    spawnShockwave(hazard.x, hazard.y, 145, '#ff3b2f');
-    spawnBurst(p.x, p.y, 24, '#ff7b1c', 240);
-    spawnFloatingText(p.x, p.y - 30, 'MELTDOWN FAILURE!', '#ff2a3a');
-    setGameState(GAME_STATES.GAME_OVER);
+    // Balanced heavy molten core impact (prevents unfair instant 100-to-0 failure from full HP)
+    hazard.damageTick = 0.85;
+    p.heat = Math.min(p.maxHeat, p.heat + 24);
+    playSfx('sizzle');
+    spawnShockwave(hazard.x, hazard.y, 125, '#ff3b2f');
+    damagePlayer(30, 'CRITICAL MOLTEN SLAG CORE', 1.15);
+    if (dist > 0.01 && p.hp > 0) {
+      p.vx += ((p.x - hazard.x) / dist) * 260;
+      p.vy += ((p.y - hazard.y) / dist) * 260;
+    }
   }
 
-  function damagePlayer(amount) {
+  function damagePlayer(amount, causeLabel, customInvuln) {
     const p = state.player;
-    if (p.invulnTimer > 0 || state.gameState !== GAME_STATES.PLAYING) return;
+    if (p.invulnTimer > 0 || p.dashActiveTimer > 0 || state.gameState !== GAME_STATES.PLAYING) return;
 
+    const invulnDuration = customInvuln || 0.85;
     p.hp = Math.max(0, p.hp - amount);
-    p.invulnTimer = 0.65;
+    p.invulnTimer = invulnDuration;
+    p.invulnMax = invulnDuration;
     state.combo = 1;
-    state.flashAlpha = 0.36;
+    state.lastDamageCause = causeLabel || 'HAZARD IMPACT';
+    state.flashAlpha = 0.38;
     state.flashColor = '#ff2a3a';
-    addCameraShake(8);
+    addCameraShake(Math.min(11, 5 + amount * 0.16));
     playSfx('damage');
-    spawnBurst(p.x, p.y, 10, '#ff4d2e', 160);
+    spawnBurst(p.x, p.y, 12, '#ff4d2e', 165);
+    spawnFloatingText(p.x, p.y - 28, `-${amount} HULL`, '#ff4d2e');
 
     if (p.hp <= 0) {
+      state.failureReason = state.lastDamageCause || 'SUIT INTEGRITY LOST';
+      state.flashAlpha = 0.55;
+      addCameraShake(13);
       playSfx('explode');
+      spawnShockwave(p.x, p.y, 120, '#ff3b2f');
+      spawnBurst(p.x, p.y, 26, '#ff7b1c', 230);
+      state.scorchMarks.push({ x: p.x, y: p.y, radius: 34, alpha: 0.5 });
+      spawnFloatingText(p.x, p.y - 34, 'WORKER DOWN!', '#ff2a3a');
       setGameState(GAME_STATES.GAME_OVER);
     }
   }
@@ -3380,13 +3464,16 @@
         fctx.strokeStyle = '#526377';
         fctx.lineWidth = 2;
         fctx.strokeRect(cp.x, cp.y, cp.w, cp.h);
-        fctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+        fctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
         fctx.lineWidth = 1.5;
         fctx.strokeRect(cp.x + 5, cp.y + 5, cp.w - 10, cp.h - 10);
 
+        fctx.fillStyle = 'rgba(110, 231, 183, 0.72)';
+        fctx.font = 'bold 9.5px Consolas, monospace';
+        fctx.textAlign = 'center';
+        fctx.fillText('SAFE ZONE', cp.x + cp.w / 2, cp.y + 16);
         fctx.fillStyle = 'rgba(165, 243, 252, 0.45)';
         fctx.font = 'bold 10px Consolas, monospace';
-        fctx.textAlign = 'center';
         fctx.fillText(cp.label, cp.x + cp.w / 2, cp.y + cp.h - 10);
       }
     }
@@ -5084,8 +5171,31 @@
   function renderPlayer(ctx) {
     const p = state.player;
     const t = state.timeElapsed;
+    if (p.hp <= 0 || state.gameState === GAME_STATES.GAME_OVER) {
+      // Fallen worker suit wreckage marker in Death State
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 18, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#ff3b2f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-12, -9, 24, 18, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ca8a04';
+      ctx.beginPath();
+      ctx.arc(4, -2, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
     if (p.invulnTimer > 0 && Math.floor(t * 22) % 2 === 0 && p.dashActiveTimer <= 0) {
-      ctx.globalAlpha = 0.45;
+      ctx.globalAlpha = 0.52;
     }
 
     const isWorking = p.animState === 'working';
@@ -5098,13 +5208,36 @@
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    // High-visibility ground clarity ring (keeps worker crisp over dark steel & molten lava)
-    const auraColor = p.overheated ? 'rgba(255, 59, 47, 0.35)' : p.overclockTimer > 0 ? 'rgba(103, 232, 249, 0.55)' : 'rgba(56, 189, 248, 0.28)';
+    // High-visibility ground clarity & zone status ring
+    const auraColor = p.dangerZoneActive
+      ? 'rgba(255, 123, 28, 0.58)'
+      : p.safeZoneActive
+      ? 'rgba(16, 185, 129, 0.65)'
+      : p.overheated
+      ? 'rgba(255, 59, 47, 0.42)'
+      : p.overclockTimer > 0
+      ? 'rgba(103, 232, 249, 0.55)'
+      : 'rgba(56, 189, 248, 0.28)';
     ctx.strokeStyle = auraColor;
-    ctx.lineWidth = p.overclockTimer > 0 ? 2.5 : 1.8;
+    ctx.lineWidth = p.safeZoneActive || p.dangerZoneActive || p.overclockTimer > 0 ? 2.5 : 1.8;
     ctx.beginPath();
     ctx.arc(0, 0, p.radius + 5, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Visible Temporary Damage Protection Shield & remaining countdown arc
+    if (p.invulnTimer > 0) {
+      const shieldRatio = clamp(p.invulnTimer / Math.max(0.28, p.invulnMax || 0.85), 0, 1);
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#67e8f9';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * shieldRatio);
+      ctx.stroke();
+    }
 
     // Ground contact shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
@@ -5334,6 +5467,14 @@
     grad.addColorStop(1, 'rgba(5, 7, 10, 0.48)');
     ctx.fillStyle = grad;
     ctx.fillRect(ARENA.x, ARENA.y, ARENA.w, ARENA.h);
+
+    // Low-Hull Survival Danger Vignette when player HP <= 30%
+    if (state.gameState === GAME_STATES.PLAYING && state.player.hp <= 30) {
+      const lowPulse = 0.16 + 0.12 * Math.sin(state.timeElapsed * 7);
+      ctx.strokeStyle = `rgba(255, 42, 58, ${lowPulse})`;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(ARENA.x + 7, ARENA.y + 7, ARENA.w - 14, ARENA.h - 14);
+    }
   }
 
   // ============================================================================
@@ -5500,7 +5641,7 @@
     ctx.lineTo(LOGICAL_WIDTH, LOGICAL_HEIGHT - 44);
     ctx.stroke();
 
-    // Vent Dash Status
+    // Vent Dash Status + Live Zone / Protection Readout
     const dashReady = p.dashCooldown <= 0;
     const dashRatio = dashReady ? 1 : 1 - p.dashCooldown / p.dashMaxCooldown;
     drawGauge(
@@ -5513,6 +5654,20 @@
       dashReady ? '#22d3ee' : '#64748b',
       dashReady ? 'VENT DASH READY [SPACE/RMB]' : 'VENT RECHARGING'
     );
+
+    const statusBadge = p.invulnTimer > 0
+      ? { txt: `SHIELD ${p.invulnTimer.toFixed(1)}s`, col: '#67e8f9' }
+      : p.safeZoneActive
+      ? { txt: 'SAFE ZONE (+HULL / COOLING)', col: '#34d399' }
+      : p.dangerZoneActive
+      ? { txt: 'DANGER ZONE: HOT GRATE (+HEAT)', col: '#ff7b1c' }
+      : null;
+    if (statusBadge) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = statusBadge.col;
+      ctx.font = 'bold 11.5px Consolas, monospace';
+      ctx.fillText(statusBadge.txt, 248, LOGICAL_HEIGHT - 18);
+    }
 
     // Controls legend
     ctx.textAlign = 'right';
@@ -6506,17 +6661,22 @@
       ctx.fillText(state.failureReason ? `${state.failureReason} // ${level.code}` : `BREACH IN ${level.code}`, LOGICAL_WIDTH / 2, py + 52);
 
       ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 38px Bahnschrift, sans-serif';
-      ctx.fillText('HULL FAILURE', LOGICAL_WIDTH / 2, py + 104);
+      ctx.font = 'bold 36px Bahnschrift, sans-serif';
+      ctx.fillText('WORKER DOWN // HULL FAILURE', LOGICAL_WIDTH / 2, py + 102);
 
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '15px Consolas, monospace';
-      ctx.fillText(`Score: ${state.score}  |  Trays: ${state.totalTraysCompleted}  |  Valves: ${state.valvesActivated}`, LOGICAL_WIDTH / 2, py + 152);
+      ctx.font = '14px Consolas, monospace';
+      ctx.fillText(
+        `Survived: ${formatTimer(state.survivalTime)}  |  Trays: ${state.totalTraysCompleted || 0}  |  Valves: ${state.levelValveActivations}  |  Score: ${state.score}`,
+        LOGICAL_WIDTH / 2,
+        py + 150
+      );
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 180);
+      ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 178);
 
-      drawModalButton(ctx, 'retry_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'REDEPLOY RIG [R]', '#ff7b1c', startNewRun);
-      drawModalButton(ctx, 'gameover_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
+      drawModalButton(ctx, 'retry_sector_btn', LOGICAL_WIDTH / 2 - 245, py + 224, 160, 50, 'RETRY SECTOR [R]', '#22d3ee', restartCurrentLevel);
+      drawModalButton(ctx, 'retry_btn', LOGICAL_WIDTH / 2 - 72, py + 224, 150, 50, 'NEW RUN', '#ff7b1c', startNewRun);
+      drawModalButton(ctx, 'gameover_menu_btn', LOGICAL_WIDTH / 2 + 92, py + 224, 150, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     } else if (state.gameState === GAME_STATES.VICTORY) {
       ctx.fillStyle = '#22d3ee';
       ctx.font = 'bold 14px Consolas, monospace';
