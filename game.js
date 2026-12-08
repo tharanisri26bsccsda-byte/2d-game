@@ -273,6 +273,8 @@
       highScore: loadHighScore(),
       kills: 0,
       valvesActivated: 0,
+      levelValveActivations: 0,
+      conveyorReversalBannerTimer: 0,
       combo: 1,
       comboTimer: 0,
       spawnTimer: 0.6,
@@ -572,6 +574,18 @@
         osc.stop(now + 0.19);
         break;
       }
+      case 'reverse': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(480, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+        osc.frequency.setValueAtTime(150, now + 0.17);
+        osc.frequency.exponentialRampToValueAtTime(340, now + 0.34);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        osc.start(now);
+        osc.stop(now + 0.37);
+        break;
+      }
       case 'sizzle': {
         osc.type = 'square';
         osc.frequency.setValueAtTime(320, now);
@@ -845,6 +859,8 @@
     const level = getCurrentLevelConfig();
 
     state.levelTimeRemaining = level.duration;
+    state.levelValveActivations = 0;
+    state.conveyorReversalBannerTimer = 0;
     state.spawnTimer = 0.7;
     state.ventTimer = 2.6;
     state.slagTimer = 4.2;
@@ -1660,6 +1676,7 @@
     valve.flash = 1.0;
 
     state.valvesActivated += 1;
+    state.levelValveActivations += 1;
     state.score += 120;
 
     // Directly relieve linked target autoclave pressure & trigger header backpressure
@@ -1694,7 +1711,86 @@
     spawnBurst(valve.x, valve.y, 12, '#a5f3fc', 145);
     const linkGain = state.autoclaves.length >= 3 ? 4 : 6;
     const labelSuffix = state.autoclaves.length > 1 && state.manifoldSyncTimer <= 0 ? ` (-${dropAmt}% / +${linkGain}% LINK)` : ' -15% PRESS';
-    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.valvesActivated} OPEN!${labelSuffix}`, '#22d3ee');
+    spawnFloatingText(valve.x, valve.y - 22, `VALVE #${state.levelValveActivations} OPEN!${labelSuffix}`, '#22d3ee');
+
+    // Special Conveyor Reversal Mechanic (Every 3rd activation reverses adjacent conveyors; next activation restores normal)
+    applyConveyorReversalCycle(valve);
+  }
+
+  function findAdjacentConveyors(valve) {
+    if (!state.conveyors || state.conveyors.length === 0) return [];
+    const ranked = state.conveyors
+      .map((cv) => {
+        const cx = clamp(valve.x, cv.x, cv.x + cv.w);
+        const cy = clamp(valve.y, cv.y, cv.y + cv.h);
+        return { cv, dist: Math.hypot(valve.x - cx, valve.y - cy) };
+      })
+      .sort((a, b) => a.dist - b.dist);
+    const nearby = ranked.filter((item) => item.dist <= 235).map((item) => item.cv);
+    return nearby.length > 0 ? nearby : [ranked[0].cv];
+  }
+
+  function applyConveyorReversalCycle(valve) {
+    if (!state.conveyors || state.conveyors.length === 0) return;
+    const count = state.levelValveActivations;
+    const mod = count % 3;
+
+    if (count > 0 && mod === 0) {
+      // Activations 3, 6, 9...: Reverse adjacent conveyor lanes!
+      const targets = findAdjacentConveyors(valve);
+      for (const cv of targets) {
+        cv.reversed = true;
+        cv.dirX = -cv.baseDirX;
+        cv.dirY = -cv.baseDirY;
+        cv.reverseFlash = 1.0;
+        spawnShockwave(cv.x + cv.w / 2, cv.y + cv.h / 2, 110, '#ff4d2e');
+        spawnBurst(cv.x + cv.w / 2, cv.y + cv.h / 2, 14, '#22d3ee', 165);
+      }
+      state.conveyorReversalBannerTimer = 3.2;
+      playSfx('reverse');
+      addCameraShake(4.8);
+      spawnFloatingText(
+        LOGICAL_WIDTH / 2,
+        ARENA.y + 84,
+        `! ACTIVATION #${count}: ADJACENT CONVEYORS REVERSED !`,
+        '#ff4d2e'
+      );
+    } else if (mod === 1 && count > 1) {
+      // Activations 4, 7, 10...: Restore normal conveyor direction after reversal
+      let restoredAny = false;
+      for (const cv of state.conveyors) {
+        if (cv.reversed) {
+          cv.reversed = false;
+          cv.dirX = cv.baseDirX;
+          cv.dirY = cv.baseDirY;
+          cv.reverseFlash = 0.85;
+          restoredAny = true;
+        }
+      }
+      if (restoredAny) {
+        playSfx('ui');
+        spawnFloatingText(
+          LOGICAL_WIDTH / 2,
+          ARENA.y + 84,
+          `ACTIVATION #${count}: CONVEYOR LANES RESTORED (NORMAL)`,
+          '#34d399'
+        );
+      }
+    } else if (mod === 2) {
+      // Activations 2, 5, 8...: Clear pre-reversal warning before the 3rd activation!
+      for (const cv of state.conveyors) {
+        cv.reversed = false;
+        cv.dirX = cv.baseDirX;
+        cv.dirY = cv.baseDirY;
+      }
+      playSfx('ui');
+      spawnFloatingText(
+        LOGICAL_WIDTH / 2,
+        ARENA.y + 84,
+        '! WARNING: NEXT VALVE ACTIVATION REVERSES CONVEYORS !',
+        '#fbbf24'
+      );
+    }
   }
 
   function triggerAutoclaveOverpressure(machine, ac) {
@@ -1859,6 +1955,11 @@
       return {
         ...cfg,
         id: cfg.id || `CONV-${idx + 1}`,
+        baseDirX: cfg.dirX,
+        baseDirY: cfg.dirY,
+        reversed: false,
+        reverseFlash: 0,
+        beltOffset: 0,
         lanes,
         spawnInterval: interval,
         laneTimers,
@@ -1930,8 +2031,17 @@
   }
 
   function updateConveyorSystem(dt, level) {
+    if (state.conveyorReversalBannerTimer > 0) {
+      state.conveyorReversalBannerTimer = Math.max(0, state.conveyorReversalBannerTimer - dt);
+    }
+
     for (const cv of state.conveyors) {
-      cv.rollerPhase += cv.speed * dt * 0.08;
+      const dirSign = cv.reversed ? -1 : 1;
+      cv.beltOffset += dirSign * cv.speed * dt;
+      cv.rollerPhase += dirSign * cv.speed * dt * 0.08;
+      if (cv.reverseFlash > 0) {
+        cv.reverseFlash = Math.max(0, cv.reverseFlash - dt * 1.4);
+      }
 
       for (let l = 0; l < cv.lanes; l++) {
         cv.laneTimers[l] -= dt;
@@ -3569,11 +3679,26 @@
 
   function drawConveyorBelt(ctx, cv, t) {
     const lanes = Math.max(1, cv.lanes || 1);
-    const isHoriz = cv.dirX !== 0;
+    const isHoriz = (cv.baseDirX !== undefined ? cv.baseDirX : cv.dirX) !== 0;
+    const baseDx = cv.baseDirX !== undefined ? cv.baseDirX : cv.dirX;
+    const baseDy = cv.baseDirY !== undefined ? cv.baseDirY : cv.dirY;
+    const isRev = Boolean(cv.reversed);
+    const preRevWarn = state.gameState === GAME_STATES.PLAYING && (state.levelValveActivations % 3) === 2;
+    const offsetRaw = cv.beltOffset !== undefined ? cv.beltOffset : t * cv.speed;
 
-    // Outer steel conveyor chassis
+    // Outer steel conveyor chassis (glows during pre-reversal warning or active reversal)
     ctx.fillStyle = '#11151b';
     ctx.fillRect(cv.x, cv.y, cv.w, cv.h);
+
+    if (isRev || (cv.reverseFlash || 0) > 0) {
+      const flashA = Math.max(0.28, cv.reverseFlash || 0);
+      ctx.fillStyle = `rgba(255, 77, 46, ${flashA * 0.22})`;
+      ctx.fillRect(cv.x - 4, cv.y - 4, cv.w + 8, cv.h + 8);
+    } else if (preRevWarn) {
+      const warnPulse = 0.35 + 0.35 * Math.sin(t * 9);
+      ctx.fillStyle = `rgba(251, 191, 36, ${warnPulse * 0.16})`;
+      ctx.fillRect(cv.x - 3, cv.y - 3, cv.w + 6, cv.h + 6);
+    }
 
     // Draw each conveyor lane independently (supports 1..N lanes)
     for (let l = 0; l < lanes; l++) {
@@ -3584,28 +3709,31 @@
       ctx.rect(lane.x + 2, lane.y + 2, lane.w - 4, lane.h - 4);
       ctx.clip();
 
-      // Moving segmented metal belt slats
+      // Moving segmented metal belt slats (smooth signed reversal via beltOffset)
       const slatStep = 14;
-      const slatOffset = (t * cv.speed) % (slatStep * 2);
+      const slatMod = slatStep * 2;
+      const slatOffset = ((offsetRaw % slatMod) + slatMod) % slatMod;
+      const chevColor = isRev ? 'rgba(34, 211, 238, 0.88)' : preRevWarn ? 'rgba(251, 191, 36, 0.82)' : 'rgba(242, 183, 5, 0.5)';
+
       if (isHoriz) {
-        const startX = lane.x - slatStep * 2 + (cv.dirX > 0 ? slatOffset : -slatOffset);
+        const startX = lane.x - slatMod + (baseDx > 0 ? slatOffset : -slatOffset);
         let idx = 0;
-        for (let sx = startX; sx < lane.x + lane.w + slatStep * 2; sx += slatStep) {
-          ctx.fillStyle = idx % 2 === 0 ? '#212832' : '#2a3340';
+        for (let sx = startX; sx < lane.x + lane.w + slatMod; sx += slatStep) {
+          ctx.fillStyle = idx % 2 === 0 ? (isRev ? '#1c2633' : '#212832') : (isRev ? '#243242' : '#2a3340');
           ctx.fillRect(sx, lane.y + 2, slatStep - 1, lane.h - 4);
           ctx.fillStyle = '#0c1015';
           ctx.fillRect(sx + slatStep - 1, lane.y + 2, 1.5, lane.h - 4);
           idx++;
         }
 
-        // Illuminated direction indicator chevrons
+        // Illuminated direction indicator chevrons (flip tip on reversal)
         const chevStep = 36;
-        const chevOff = (t * cv.speed) % chevStep;
-        ctx.strokeStyle = 'rgba(242, 183, 5, 0.48)';
-        ctx.lineWidth = 1.8;
-        const cStart = lane.x - chevStep + (cv.dirX > 0 ? chevOff : -chevOff);
+        const chevOff = ((offsetRaw % chevStep) + chevStep) % chevStep;
+        ctx.strokeStyle = chevColor;
+        ctx.lineWidth = isRev ? 2.2 : 1.8;
+        const cStart = lane.x - chevStep + (baseDx > 0 ? chevOff : -chevOff);
         for (let cx = cStart; cx < lane.x + lane.w + chevStep; cx += chevStep) {
-          const tip = cv.dirX > 0 ? 5 : -5;
+          const tip = cv.dirX > 0 ? 5.5 : -5.5;
           ctx.beginPath();
           ctx.moveTo(cx - tip, lane.y + 5);
           ctx.lineTo(cx + tip, lane.center);
@@ -3613,24 +3741,24 @@
           ctx.stroke();
         }
       } else {
-        const startY = lane.y - slatStep * 2 + (cv.dirY > 0 ? slatOffset : -slatOffset);
+        const startY = lane.y - slatMod + (baseDy > 0 ? slatOffset : -slatOffset);
         let idx = 0;
-        for (let sy = startY; sy < lane.y + lane.h + slatStep * 2; sy += slatStep) {
-          ctx.fillStyle = idx % 2 === 0 ? '#212832' : '#2a3340';
+        for (let sy = startY; sy < lane.y + lane.h + slatMod; sy += slatStep) {
+          ctx.fillStyle = idx % 2 === 0 ? (isRev ? '#1c2633' : '#212832') : (isRev ? '#243242' : '#2a3340');
           ctx.fillRect(lane.x + 2, sy, lane.w - 4, slatStep - 1);
           ctx.fillStyle = '#0c1015';
           ctx.fillRect(lane.x + 2, sy + slatStep - 1, lane.w - 4, 1.5);
           idx++;
         }
 
-        // Illuminated direction indicator chevrons
+        // Illuminated direction indicator chevrons (flip tip on reversal)
         const chevStep = 36;
-        const chevOff = (t * cv.speed) % chevStep;
-        ctx.strokeStyle = 'rgba(242, 183, 5, 0.48)';
-        ctx.lineWidth = 1.8;
-        const cStart = lane.y - chevStep + (cv.dirY > 0 ? chevOff : -chevOff);
+        const chevOff = ((offsetRaw % chevStep) + chevStep) % chevStep;
+        ctx.strokeStyle = chevColor;
+        ctx.lineWidth = isRev ? 2.2 : 1.8;
+        const cStart = lane.y - chevStep + (baseDy > 0 ? chevOff : -chevOff);
         for (let cy = cStart; cy < lane.y + lane.h + chevStep; cy += chevStep) {
-          const tip = cv.dirY > 0 ? 5 : -5;
+          const tip = cv.dirY > 0 ? 5.5 : -5.5;
           ctx.beginPath();
           ctx.moveTo(lane.x + 5, cy - tip);
           ctx.lineTo(lane.center, cy + tip);
@@ -3651,17 +3779,71 @@
       }
     }
 
-    // Outer steel side rails
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 2;
+    // Outer steel side rails (amber during pre-reversal warning, cyan/crimson when reversed)
+    ctx.strokeStyle = isRev ? '#ff4d2e' : preRevWarn ? '#fbbf24' : '#64748b';
+    ctx.lineWidth = isRev || preRevWarn ? 2.4 : 2;
     ctx.strokeRect(cv.x, cv.y, cv.w, cv.h);
+
+    // Conveyor End-Cap Warning Lights (blink before reversal & while reversed)
+    const beaconPositions = isHoriz
+      ? [
+          { x: cv.x + 7, y: cv.y - 4 },
+          { x: cv.x + cv.w - 7, y: cv.y - 4 },
+          { x: cv.x + 7, y: cv.y + cv.h + 4 },
+          { x: cv.x + cv.w - 7, y: cv.y + cv.h + 4 }
+        ]
+      : [
+          { x: cv.x - 4, y: cv.y + 7 },
+          { x: cv.x + cv.w + 4, y: cv.y + 7 },
+          { x: cv.x - 4, y: cv.y + cv.h - 7 },
+          { x: cv.x + cv.w + 4, y: cv.y + cv.h - 7 }
+        ];
+    for (let bi = 0; bi < beaconPositions.length; bi++) {
+      const bp = beaconPositions[bi];
+      const blink = isRev
+        ? Math.sin(t * 11 + bi * Math.PI) > -0.2
+        : preRevWarn
+        ? Math.sin(t * 8 + bi * Math.PI) > 0
+        : false;
+      const bColor = isRev ? (bi % 2 === 0 ? '#ff4d2e' : '#22d3ee') : preRevWarn ? '#fbbf24' : '#334155';
+      if (blink) {
+        ctx.fillStyle = isRev ? 'rgba(255, 77, 46, 0.35)' : 'rgba(251, 191, 36, 0.35)';
+        ctx.beginPath();
+        ctx.arc(bp.x, bp.y, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = blink ? bColor : '#1e293b';
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Crisp status tag on conveyor when reversed or pre-reversal warned
+    if (isRev || preRevWarn) {
+      const tagText = isRev
+        ? `REVERSED ${isHoriz ? (cv.dirX > 0 ? '>>' : '<<') : cv.dirY > 0 ? 'v' : '^'}`
+        : 'REV NEXT VALVE!';
+      const tagColor = isRev ? '#ff4d2e' : '#fbbf24';
+      const tx = cv.x + cv.w / 2;
+      const ty = isHoriz ? (cv.y < LOGICAL_HEIGHT / 2 ? cv.y + cv.h + 11 : cv.y - 10) : cv.y - 12;
+      ctx.fillStyle = 'rgba(9, 12, 16, 0.88)';
+      ctx.strokeStyle = tagColor;
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(tx - 54, ty - 7, 108, 14);
+      ctx.strokeRect(tx - 54, ty - 7, 108, 14);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = tagColor;
+      ctx.font = 'bold 9.5px Consolas, monospace';
+      ctx.fillText(tagText, tx, ty + 0.5);
+      ctx.textBaseline = 'alphabetic';
+    }
 
     // Animated rotating steel rollers at both ends & mid-span bearings
     const rPhase = cv.rollerPhase || t * 3.5;
     if (isHoriz) {
       drawConveyorRoller(ctx, cv.x - 4, cv.y + 2, 8, cv.h - 4, true, rPhase);
       drawConveyorRoller(ctx, cv.x + cv.w - 4, cv.y + 2, 8, cv.h - 4, true, rPhase);
-      // Mid-span axle bearings on outer rails
       ctx.fillStyle = '#94a3b8';
       for (let rx = cv.x + 64; rx < cv.x + cv.w - 32; rx += 64) {
         ctx.fillRect(rx - 2, cv.y - 2, 4, 3);
@@ -3707,19 +3889,22 @@
   }
 
   function drawConveyorMotor(ctx, cv, t) {
-    const isHoriz = cv.dirX !== 0;
+    const baseDx = cv.baseDirX !== undefined ? cv.baseDirX : cv.dirX;
+    const baseDy = cv.baseDirY !== undefined ? cv.baseDirY : cv.dirY;
+    const isHoriz = baseDx !== 0;
+    const isRev = Boolean(cv.reversed);
     const mw = 22;
     const mh = 22;
     let mx = 0;
     let my = 0;
 
     if (isHoriz) {
-      // Mount motor housing on outer side of drive end
-      mx = cv.dirX > 0 ? cv.x + cv.w - 28 : cv.x + 6;
+      // Mount motor housing on fixed outer drive end
+      mx = baseDx > 0 ? cv.x + cv.w - 28 : cv.x + 6;
       my = cv.y < LOGICAL_HEIGHT / 2 ? cv.y - mh - 2 : cv.y + cv.h + 2;
     } else {
       mx = cv.x < LOGICAL_WIDTH / 2 ? cv.x - mw - 2 : cv.x + cv.w + 2;
-      my = cv.dirY > 0 ? cv.y + cv.h - 28 : cv.y + 6;
+      my = baseDy > 0 ? cv.y + cv.h - 28 : cv.y + 6;
     }
 
     // Drive coupling shaft
@@ -3728,7 +3913,7 @@
 
     // Motor casing with cooling fins
     ctx.fillStyle = '#252f3d';
-    ctx.strokeStyle = '#64748b';
+    ctx.strokeStyle = isRev ? '#ff4d2e' : '#64748b';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.roundRect(mx, my, mw, mh, 3);
@@ -3740,10 +3925,10 @@
       ctx.fillRect(mx + f, my + 2, 2, 4);
     }
 
-    // Spinning rotor fan hub & copper coil rim
+    // Spinning rotor fan hub & copper coil rim (spins backwards when reversed)
     const rcx = mx + mw / 2;
     const rcy = my + mh / 2 + 2;
-    ctx.strokeStyle = '#d97706';
+    ctx.strokeStyle = isRev ? '#22d3ee' : '#d97706';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(rcx, rcy, 5.5, 0, Math.PI * 2);
@@ -3751,7 +3936,7 @@
 
     ctx.save();
     ctx.translate(rcx, rcy);
-    ctx.rotate(t * (cv.speed * 0.14));
+    ctx.rotate((cv.rollerPhase || t * 3.5) * 1.8);
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -3763,9 +3948,13 @@
     ctx.restore();
 
     // Active drive motor indicator LED
-    ctx.fillStyle = Math.sin(t * 6 + mx) > -0.3 ? '#10b981' : '#065f46';
+    ctx.fillStyle = isRev
+      ? (Math.sin(t * 11 + mx) > 0 ? '#ff4d2e' : '#22d3ee')
+      : Math.sin(t * 6 + mx) > -0.3
+      ? '#10b981'
+      : '#065f46';
     ctx.beginPath();
-    ctx.arc(mx + mw - 4, my + 4, 2, 0, Math.PI * 2);
+    ctx.arc(mx + mw - 4, my + 4, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -4554,6 +4743,7 @@
       ctx.stroke();
 
       // Ground interaction indicator pulse ring
+      const preRevWarn = state.gameState === GAME_STATES.PLAYING && (state.levelValveActivations % 3) === 2 && isReady;
       const tutValveGuide = !!(
         state.tutorial &&
         state.tutorial.active &&
@@ -4562,11 +4752,11 @@
         isReady
       );
       if (isReady || isOpen) {
-        const ringAlpha = isOpen ? 0.65 : tutValveGuide ? 0.55 + 0.35 * Math.sin(t * 7) : 0.25 + 0.2 * Math.sin(t * 4 + v.x);
-        ctx.strokeStyle = isOpen ? `rgba(34, 211, 238, ${ringAlpha})` : tutValveGuide ? `rgba(52, 211, 153, ${ringAlpha})` : `rgba(251, 191, 36, ${ringAlpha})`;
-        ctx.lineWidth = isNearest || tutValveGuide ? 2.6 : 1.6;
+        const ringAlpha = isOpen ? 0.65 : preRevWarn ? 0.5 + 0.4 * Math.sin(t * 8) : tutValveGuide ? 0.55 + 0.35 * Math.sin(t * 7) : 0.25 + 0.2 * Math.sin(t * 4 + v.x);
+        ctx.strokeStyle = isOpen ? `rgba(34, 211, 238, ${ringAlpha})` : preRevWarn ? `rgba(255, 77, 46, ${ringAlpha})` : tutValveGuide ? `rgba(52, 211, 153, ${ringAlpha})` : `rgba(251, 191, 36, ${ringAlpha})`;
+        ctx.lineWidth = isNearest || tutValveGuide || preRevWarn ? 2.6 : 1.6;
         ctx.beginPath();
-        ctx.arc(v.x, v.y, v.radius + (isNearest ? 9 : tutValveGuide ? 10 : 6), 0, Math.PI * 2);
+        ctx.arc(v.x, v.y, v.radius + (isNearest ? 9 : preRevWarn || tutValveGuide ? 10 : 6), 0, Math.PI * 2);
         ctx.stroke();
       }
 
@@ -4609,14 +4799,15 @@
       ctx.fill();
       ctx.restore();
 
-      // Interaction indicator badge ([E] TURN VALVE / OPEN / RESET)
+      // Interaction indicator badge ([E] TURN VALVE / REV WARNING / OPEN / RESET)
       if (isNearest) {
-        const badgeW = isReady ? 112 : 96;
+        const preRev = (state.levelValveActivations % 3) === 2;
+        const badgeW = isReady ? (preRev ? 156 : 112) : 96;
         const badgeH = 22;
         const bx = v.x - badgeW / 2;
         const by = v.y - 36;
-        const label = isReady ? '[E] TURN VALVE' : isOpen ? `OPEN ${Math.ceil(v.openTimer)}s` : `RESET ${Math.ceil(v.cooldown)}s`;
-        const accent = isReady ? '#facc15' : isOpen ? '#22d3ee' : '#94a3b8';
+        const label = isReady ? (preRev ? '[E] TURN (REVERSES!)' : '[E] TURN VALVE') : isOpen ? `OPEN ${Math.ceil(v.openTimer)}s` : `RESET ${Math.ceil(v.cooldown)}s`;
+        const accent = isReady ? (preRev ? '#ff4d2e' : '#facc15') : isOpen ? '#22d3ee' : '#94a3b8';
 
         state.uiButtons.push({
           id: `valve_btn_${v.id}`,
@@ -5269,11 +5460,15 @@
       ctx.strokeRect(px, 47, pipW, 8);
     }
 
-    // Score, Combo & Valve Activation Counter (Right-Center)
+    // Score, Combo & Persistent Level Valve Activation Counter (Right-Center)
+    const revMod = state.levelValveActivations % 3;
+    const anyReversed = state.conveyors && state.conveyors.some((c) => c.reversed);
+    const valveColor = anyReversed ? '#ff4d2e' : revMod === 2 ? '#fbbf24' : '#22d3ee';
+    const revSuffix = anyReversed ? ' [REV!]' : revMod === 2 ? ' [2/3 NEXT REV]' : ` [${revMod}/3]`;
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#22d3ee';
+    ctx.fillStyle = valveColor;
     ctx.font = 'bold 11px Consolas, monospace';
-    ctx.fillText(`VALVES: ${state.valvesActivated}   |   BEST ${state.highScore}`, 1014, 23);
+    ctx.fillText(`VALVES: ${state.levelValveActivations}${revSuffix}  |  BEST ${state.highScore}`, 1014, 23);
 
     ctx.fillStyle = '#fbbf24';
     ctx.font = 'bold 21px Consolas, monospace';
@@ -5523,7 +5718,39 @@
     const lowAc = checkList.find((a) => a.pressure < (level && (level.dualTargets || level.multiTarget) ? band.low - 3 : Math.min(20, band.low)));
     const isHighDanger = Boolean(highAc);
     const isLowDanger = !isHighDanger && Boolean(lowAc);
-    if (!isHighDanger && !isLowDanger) return;
+    const preRevWarning = (state.levelValveActivations % 3) === 2;
+    const anyRevActive = state.conveyors && state.conveyors.some((c) => c.reversed);
+
+    if (!isHighDanger && !isLowDanger) {
+      if (!preRevWarning && !anyRevActive) return;
+      const tutShowing = !!(level && level.isTutorial && state.tutorial && state.tutorial.active && !state.tutorial.skipped);
+      const objShowing = !!(level && !level.isTutorial && level.multiTarget && !state.objectiveBannerHidden);
+      const bw = 540;
+      const bh = 24;
+      const bx = LOGICAL_WIDTH / 2 - bw / 2;
+      const by = tutShowing ? ARENA.y + 56 : objShowing ? ARENA.y + 44 : ARENA.y + 8;
+      const pulseR = 0.35 + 0.35 * Math.sin(t * (anyRevActive ? 9 : 7));
+      const strokeCol = anyRevActive ? '#ff4d2e' : '#fbbf24';
+      const bannerTxt = anyRevActive
+        ? `<< CONVEYOR LANES REVERSED (VALVE #${state.levelValveActivations}) — NEXT VALVE RESTORES NORMAL >>`
+        : `! WARNING (VALVE #${state.levelValveActivations}): NEXT VALVE ACTIVATION REVERSES CONVEYOR LANES !`;
+
+      ctx.fillStyle = `rgba(9, 12, 16, ${0.76 + pulseR * 0.18})`;
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = anyRevActive ? '#fca5a5' : '#fde68a';
+      ctx.font = 'bold 11.5px Consolas, monospace';
+      ctx.fillText(bannerTxt, LOGICAL_WIDTH / 2, by + bh / 2 + 0.5);
+      ctx.textBaseline = 'alphabetic';
+      return;
+    }
 
     const warnAc = highAc || lowAc;
     const pulse = 0.35 + 0.35 * Math.sin(t * (isHighDanger ? 10 : 6));
