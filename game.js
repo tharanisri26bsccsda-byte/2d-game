@@ -202,6 +202,11 @@
   function createInitialState() {
     return {
       gameState: GAME_STATES.TITLE,
+      menuView: 'main',
+      menuSteamPlumes: [],
+      menuLavaBubbles: [],
+      menuSteamTimer: 0.4,
+      menuBubbleTimer: 0.2,
       levelIndex: 0,
       timeElapsed: 0,
       levelTimeRemaining: LEVELS[0].duration,
@@ -399,6 +404,16 @@
         osc.stop(now + 0.46);
         break;
       }
+      case 'ui': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(420, now);
+        osc.frequency.exponentialRampToValueAtTime(640, now + 0.055);
+        gain.gain.setValueAtTime(0.07, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        osc.start(now);
+        osc.stop(now + 0.065);
+        break;
+      }
       default: {
         osc.stop(now);
       }
@@ -461,11 +476,22 @@
     }
 
     if (code === 'Escape' || code === 'KeyP') {
+      if (state.gameState === GAME_STATES.TITLE && state.menuView !== 'main') {
+        state.menuView = 'main';
+        playSfx('ui');
+        return;
+      }
       if (state.gameState === GAME_STATES.PLAYING) {
         setGameState(GAME_STATES.PAUSED);
       } else if (state.gameState === GAME_STATES.PAUSED) {
         setGameState(GAME_STATES.PLAYING);
       }
+      return;
+    }
+
+    if (code === 'Backspace' && state.gameState === GAME_STATES.TITLE && state.menuView !== 'main') {
+      state.menuView = 'main';
+      playSfx('ui');
       return;
     }
 
@@ -475,7 +501,7 @@
     }
 
     if (code === 'Enter' || code === 'Space') {
-      if (state.gameState === GAME_STATES.TITLE) {
+      if (state.gameState === GAME_STATES.TITLE && state.menuView === 'main') {
         startNewRun();
       } else if (state.gameState === GAME_STATES.LEVEL_COMPLETE) {
         advanceLevel();
@@ -607,11 +633,22 @@
   }
 
   function startNewRun() {
+    startRunAtLevel(0);
+  }
+
+  function startRunAtLevel(levelIndex) {
     const high = state.highScore;
     state = createInitialState();
     state.highScore = high;
-    loadLevel(0, true);
+    loadLevel(levelIndex, true);
     setGameState(GAME_STATES.PLAYING);
+    playSfx('ui');
+  }
+
+  function returnToMainMenu() {
+    state.menuView = 'main';
+    setGameState(GAME_STATES.TITLE);
+    playSfx('ui');
   }
 
   function restartCurrentLevel() {
@@ -714,9 +751,8 @@
     }
 
     if (state.gameState !== GAME_STATES.PLAYING) {
-      // Subtle ambient sparks on Title / Overlays
-      if (state.gameState === GAME_STATES.TITLE && Math.random() < dt * 8) {
-        spawnAmbientEmber();
+      if (state.gameState === GAME_STATES.TITLE) {
+        updateMainMenuBackdrop(dt);
       }
       updateParticles(dt * 0.6);
       return;
@@ -1322,14 +1358,89 @@
 
   function spawnAmbientEmber() {
     spawnParticle(
-      ARENA.x + Math.random() * ARENA.w,
-      ARENA.y + ARENA.h - 10,
-      (Math.random() - 0.5) * 35,
-      -35 - Math.random() * 55,
-      1.6 + Math.random(),
-      2.5,
-      Math.random() < 0.5 ? '#ff7b1c' : '#fbbf24'
+      80 + Math.random() * (LOGICAL_WIDTH - 160),
+      LOGICAL_HEIGHT - 120 + Math.random() * 60,
+      (Math.random() - 0.5) * 45,
+      -50 - Math.random() * 90,
+      1.5 + Math.random() * 1.4,
+      2 + Math.random() * 2.5,
+      Math.random() < 0.55 ? '#ff7b1c' : '#fde047'
     );
+  }
+
+  function updateMainMenuBackdrop(dt) {
+    // Rising molten lava embers
+    if (Math.random() < dt * 22) {
+      spawnAmbientEmber();
+    }
+
+    // Molten lava surface bubbles
+    state.menuBubbleTimer -= dt;
+    if (state.menuBubbleTimer <= 0) {
+      state.menuBubbleTimer = 0.22 + Math.random() * 0.35;
+      state.menuLavaBubbles.push({
+        x: 110 + Math.random() * (LOGICAL_WIDTH - 220),
+        y: 560 + Math.random() * 130,
+        radius: 4,
+        maxRadius: 14 + Math.random() * 22,
+        life: 0.75 + Math.random() * 0.55,
+        maxLife: 1.3
+      });
+    }
+
+    for (let i = state.menuLavaBubbles.length - 1; i >= 0; i--) {
+      const b = state.menuLavaBubbles[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        state.menuLavaBubbles.splice(i, 1);
+      } else {
+        const progress = 1 - b.life / b.maxLife;
+        b.radius = lerp(4, b.maxRadius, progress);
+      }
+    }
+
+    // Pressurized steam puffs from left and right industrial pipe nozzles
+    state.menuSteamTimer -= dt;
+    if (state.menuSteamTimer <= 0) {
+      state.menuSteamTimer = 0.08;
+      const pipeEmitters = [
+        { x: 118, y: 205, vx: 65, vy: -35 },
+        { x: 1162, y: 205, vx: -65, vy: -35 },
+        { x: 138, y: 420, vx: 55, vy: -45 },
+        { x: 1142, y: 420, vx: -55, vy: -45 }
+      ];
+      for (const em of pipeEmitters) {
+        // Pulsed venting burst cycle per pipe
+        const cycle = Math.sin(state.timeElapsed * 1.4 + em.x * 0.01 + em.y * 0.02);
+        if (cycle > 0.15 && state.menuSteamPlumes.length < 90) {
+          state.menuSteamPlumes.push({
+            x: em.x + (Math.random() - 0.5) * 8,
+            y: em.y + (Math.random() - 0.5) * 8,
+            vx: em.vx * (0.65 + Math.random() * 0.65),
+            vy: em.vy - Math.random() * 30,
+            radius: 8 + Math.random() * 8,
+            maxRadius: 34 + Math.random() * 24,
+            life: 1.1 + Math.random() * 0.7,
+            maxLife: 1.8
+          });
+        }
+      }
+    }
+
+    for (let i = state.menuSteamPlumes.length - 1; i >= 0; i--) {
+      const st = state.menuSteamPlumes[i];
+      st.life -= dt;
+      if (st.life <= 0) {
+        state.menuSteamPlumes.splice(i, 1);
+        continue;
+      }
+      st.x += st.vx * dt;
+      st.y += st.vy * dt;
+      st.vx *= 0.96;
+      st.vy -= 14 * dt;
+      const t = 1 - st.life / st.maxLife;
+      st.radius = lerp(10, st.maxRadius, t);
+    }
   }
 
   function spawnParticle(x, y, vx, vy, life, size, color) {
@@ -1700,6 +1811,12 @@
 
     const level = getCurrentLevelConfig();
     state.uiButtons = [];
+
+    if (state.gameState === GAME_STATES.TITLE) {
+      renderMainMenu(ctx);
+      ctx.restore();
+      return;
+    }
 
     renderArena(ctx, level);
     renderScorchMarks(ctx);
@@ -2279,6 +2396,583 @@
     ctx.textBaseline = 'alphabetic';
   }
 
+  // ============================================================================
+  // 12B. INDUSTRIAL MAIN MENU (Lava, Steam, Gear Decor, Sub-Views, Credits)
+  // ============================================================================
+
+  function renderMainMenu(ctx) {
+    const t = state.timeElapsed;
+
+    // 1. Deep dark foundry cavern sky/wall gradient
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+    bgGrad.addColorStop(0, '#090b0f');
+    bgGrad.addColorStop(0.55, '#14171d');
+    bgGrad.addColorStop(0.82, '#28130b');
+    bgGrad.addColorStop(1, '#4a1807');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // 2. Distant rotating industrial gears & structural girders
+    drawMenuGear(ctx, 210, 260, 118, 12, t * 0.22, 'rgba(56, 68, 84, 0.24)');
+    drawMenuGear(ctx, 1070, 260, 118, 12, -t * 0.22 + 0.2, 'rgba(56, 68, 84, 0.24)');
+    drawMenuGear(ctx, 355, 130, 68, 9, -t * 0.38, 'rgba(71, 85, 105, 0.2)');
+    drawMenuGear(ctx, 925, 130, 68, 9, t * 0.38, 'rgba(71, 85, 105, 0.2)');
+
+    // Vertical foundry support columns
+    ctx.fillStyle = '#0e1217';
+    for (const gx of [150, 1110]) {
+      ctx.fillRect(gx - 18, 0, 36, LOGICAL_HEIGHT - 165);
+      ctx.strokeStyle = '#28313d';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(gx - 18, 0, 36, LOGICAL_HEIGHT - 165);
+    }
+
+    // 3. Animated Molten Lava Pit (Lower Foundry Crucible)
+    renderMenuLava(ctx, t);
+
+    // 4. Rising hot embers
+    renderParticles(ctx);
+
+    // 5. Industrial side blast walls, pipes, gauges & steam animations
+    renderMenuIndustrialDecor(ctx, t);
+    renderMenuSteam(ctx);
+
+    // 6. Top & bottom hazard deck headers
+    drawHazardStripeBand(ctx, 0, 0, LOGICAL_WIDTH, 18);
+    drawHazardStripeBand(ctx, 0, LOGICAL_HEIGHT - 18, LOGICAL_WIDTH, 18);
+
+    // 7. Game Title Plaque (Industrial Typography)
+    renderMenuTitleHeader(ctx, t);
+
+    // 8. Active Menu Console View (Main / Level Selection / Instructions)
+    if (state.menuView === 'levels') {
+      renderMenuLevelSelect(ctx);
+    } else if (state.menuView === 'instructions') {
+      renderMenuInstructions(ctx);
+    } else {
+      renderMenuHomePanel(ctx);
+    }
+  }
+
+  function renderMenuLava(ctx, t) {
+    const lavaTop = 532;
+
+    // Warm lava under-glow radiating upward onto steel girders
+    const glowGrad = ctx.createRadialGradient(LOGICAL_WIDTH / 2, 680, 70, LOGICAL_WIDTH / 2, 620, 620);
+    glowGrad.addColorStop(0, 'rgba(255, 115, 24, 0.44)');
+    glowGrad.addColorStop(0.55, 'rgba(255, 72, 12, 0.16)');
+    glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glowGrad;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    // Back magma wave layer
+    ctx.fillStyle = '#b91c1c';
+    ctx.beginPath();
+    ctx.moveTo(0, LOGICAL_HEIGHT);
+    for (let x = 0; x <= LOGICAL_WIDTH; x += 24) {
+      const y = lavaTop + Math.sin(x * 0.012 + t * 1.9) * 8 + Math.cos(x * 0.028 - t * 1.3) * 4;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+
+    // Main flowing molten lava gradient body
+    const magmaGrad = ctx.createLinearGradient(0, lavaTop, 0, LOGICAL_HEIGHT);
+    magmaGrad.addColorStop(0, '#ffae19');
+    magmaGrad.addColorStop(0.24, '#ff5e0e');
+    magmaGrad.addColorStop(0.65, '#b91c1c');
+    magmaGrad.addColorStop(1, '#5c0d07');
+    ctx.fillStyle = magmaGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, LOGICAL_HEIGHT);
+    for (let x = 0; x <= LOGICAL_WIDTH; x += 20) {
+      const y = lavaTop + 10 + Math.sin(x * 0.016 - t * 2.4) * 7 + Math.sin(x * 0.04 + t * 3.1) * 3;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing white-yellow molten surface highlight ribbon
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let x = 0; x <= LOGICAL_WIDTH; x += 20) {
+      const y = lavaTop + 10 + Math.sin(x * 0.016 - t * 2.4) * 7 + Math.sin(x * 0.04 + t * 3.1) * 3;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Drifting dark cooled slag crust islands
+    ctx.fillStyle = 'rgba(32, 14, 12, 0.72)';
+    for (let k = 0; k < 7; k++) {
+      const cx = ((k * 210 + t * (18 + (k % 3) * 8)) % (LOGICAL_WIDTH + 160)) - 80;
+      const cy = lavaTop + 42 + (k % 3) * 34;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 42 + (k % 2) * 20, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Animated lava blisters / bubbles
+    for (const b of state.menuLavaBubbles) {
+      const alpha = clamp(b.life / b.maxLife, 0, 1);
+      ctx.strokeStyle = `rgba(254, 240, 138, ${alpha * 0.8})`;
+      ctx.fillStyle = `rgba(255, 138, 28, ${alpha * 0.35})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Foreground steel crucible lip framing the lava pit
+    ctx.fillStyle = '#181d24';
+    ctx.fillRect(0, lavaTop - 4, 86, LOGICAL_HEIGHT - lavaTop + 4);
+    ctx.fillRect(LOGICAL_WIDTH - 86, lavaTop - 4, 86, LOGICAL_HEIGHT - lavaTop + 4);
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, lavaTop - 4, 86, LOGICAL_HEIGHT - lavaTop + 4);
+    ctx.strokeRect(LOGICAL_WIDTH - 86, lavaTop - 4, 86, LOGICAL_HEIGHT - lavaTop + 4);
+  }
+
+  function renderMenuIndustrialDecor(ctx, t) {
+    // Left & right armored pipe manifolds + analog pressure gauges
+    const sides = [
+      { wallX: 0, pipeX: 78, dir: 1, gaugeX: 52 },
+      { wallX: LOGICAL_WIDTH - 88, pipeX: LOGICAL_WIDTH - 118, dir: -1, gaugeX: LOGICAL_WIDTH - 52 }
+    ];
+
+    for (const s of sides) {
+      // Heavy steel wall bulkhead
+      const wallGrad = ctx.createLinearGradient(s.wallX, 0, s.wallX + 88, 0);
+      wallGrad.addColorStop(0, '#161b22');
+      wallGrad.addColorStop(1, '#262f3b');
+      ctx.fillStyle = wallGrad;
+      ctx.fillRect(s.wallX, 18, 88, LOGICAL_HEIGHT - 36);
+      ctx.strokeStyle = '#3f4b5b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(s.wallX, 18, 88, LOGICAL_HEIGHT - 36);
+
+      // Horizontal steam pipes & brass/steel nozzles
+      for (const py of [195, 410]) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(s.pipeX, py, 40, 20);
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(s.pipeX, py, 40, 20);
+
+        // Nozzle collar
+        const collarX = s.dir > 0 ? s.pipeX + 32 : s.pipeX;
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(collarX, py - 3, 8, 26);
+      }
+
+      // Analog pressure dial
+      const gy = 305;
+      ctx.fillStyle = '#0b0e13';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(s.gaugeX, gy, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Red overpressure arc
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(s.gaugeX, gy, 19, -0.35, 0.85);
+      ctx.stroke();
+
+      // Fluttering needle
+      const needleAngle = -0.6 + Math.sin(t * 4.5 + s.gaugeX) * 0.55 + Math.sin(t * 17) * 0.08;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(s.gaugeX, gy);
+      ctx.lineTo(s.gaugeX + Math.cos(needleAngle) * 18, gy + Math.sin(needleAngle) * 18);
+      ctx.stroke();
+
+      // Blinking amber warning beacon
+      const beaconOn = Math.sin(t * 5 + s.wallX) > 0;
+      ctx.fillStyle = beaconOn ? '#ff6a00' : '#431407';
+      ctx.beginPath();
+      ctx.arc(s.gaugeX, 74, 8, 0, Math.PI * 2);
+      ctx.fill();
+      if (beaconOn) {
+        const bGlow = ctx.createRadialGradient(s.gaugeX, 74, 2, s.gaugeX, 74, 28);
+        bGlow.addColorStop(0, 'rgba(255, 123, 28, 0.55)');
+        bGlow.addColorStop(1, 'rgba(255, 123, 28, 0)');
+        ctx.fillStyle = bGlow;
+        ctx.beginPath();
+        ctx.arc(s.gaugeX, 74, 28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function renderMenuSteam(ctx) {
+    for (const st of state.menuSteamPlumes) {
+      const alpha = clamp(st.life / st.maxLife, 0, 1) * 0.34;
+      const grad = ctx.createRadialGradient(st.x, st.y, 2, st.x, st.y, st.radius);
+      grad.addColorStop(0, `rgba(226, 232, 240, ${alpha})`);
+      grad.addColorStop(1, 'rgba(203, 213, 225, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawMenuGear(ctx, cx, cy, radius, teeth, angle, color) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.fillStyle = color;
+
+    ctx.beginPath();
+    const step = (Math.PI * 2) / teeth;
+    for (let i = 0; i < teeth; i++) {
+      const a0 = i * step;
+      const a1 = a0 + step * 0.25;
+      const a2 = a0 + step * 0.5;
+      const a3 = a0 + step * 0.75;
+      const rIn = radius - 14;
+      const rOut = radius;
+      if (i === 0) ctx.moveTo(Math.cos(a0) * rIn, Math.sin(a0) * rIn);
+      else ctx.lineTo(Math.cos(a0) * rIn, Math.sin(a0) * rIn);
+      ctx.lineTo(Math.cos(a1) * rOut, Math.sin(a1) * rOut);
+      ctx.lineTo(Math.cos(a2) * rOut, Math.sin(a2) * rOut);
+      ctx.lineTo(Math.cos(a3) * rIn, Math.sin(a3) * rIn);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#0e1116';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHazardStripeBand(ctx, x, y, w, h) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.fillStyle = '#12151a';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(242, 183, 5, 0.75)';
+    ctx.lineWidth = 10;
+    for (let sx = x - h; sx < x + w + h; sx += 28) {
+      ctx.beginPath();
+      ctx.moveTo(sx, y);
+      ctx.lineTo(sx + h, y + h);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function renderMenuTitleHeader(ctx, t) {
+    ctx.textAlign = 'center';
+
+    // Top serial classification plate
+    ctx.fillStyle = '#f2b705';
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText('// FOUNDRY CONTAINMENT PROTOCOL  •  PRESSURIZED SURVIVAL //', LOGICAL_WIDTH / 2, 52);
+
+    // Metallic industrial title typography with molten glow
+    const pulseGlow = 14 + Math.sin(t * 2.5) * 4;
+    ctx.save();
+    ctx.font = '900 62px Bahnschrift, Impact, "Arial Black", sans-serif';
+    ctx.shadowColor = 'rgba(255, 102, 16, 0.65)';
+    ctx.shadowBlur = pulseGlow;
+
+    const titleGrad = ctx.createLinearGradient(0, 62, 0, 122);
+    titleGrad.addColorStop(0, '#f8fafc');
+    titleGrad.addColorStop(0.52, '#cbd5e1');
+    titleGrad.addColorStop(0.55, '#94a3b8');
+    titleGrad.addColorStop(1, '#ffb347');
+
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#090b0f';
+    ctx.strokeText('CRUCIBLE AUTOCLAVE', LOGICAL_WIDTH / 2, 112);
+    ctx.fillStyle = titleGrad;
+    ctx.fillText('CRUCIBLE AUTOCLAVE', LOGICAL_WIDTH / 2, 112);
+    ctx.restore();
+
+    // Accent bar & best score readout
+    ctx.fillStyle = '#ff7b1c';
+    ctx.fillRect(LOGICAL_WIDTH / 2 - 210, 124, 420, 3);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 13px Consolas, monospace';
+    ctx.fillText(`BEST CONTAINMENT SCORE: ${state.highScore}`, LOGICAL_WIDTH / 2, 146);
+  }
+
+  function drawMenuConsoleFrame(ctx, x, y, w, h) {
+    // Outer drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.beginPath();
+    ctx.roundRect(x + 6, y + 8, w, h, 8);
+    ctx.fill();
+
+    // Dark metallic chassis panel
+    const panelGrad = ctx.createLinearGradient(x, y, x, y + h);
+    panelGrad.addColorStop(0, 'rgba(24, 29, 36, 0.96)');
+    panelGrad.addColorStop(1, 'rgba(13, 17, 22, 0.97)');
+    ctx.fillStyle = panelGrad;
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Top orange lava rim highlight
+    ctx.fillStyle = '#ff7b1c';
+    ctx.fillRect(x + 24, y + 2, w - 48, 3);
+
+    // Corner rivets
+    ctx.fillStyle = '#64748b';
+    for (const [rx, ry] of [
+      [x + 14, y + 14],
+      [x + w - 14, y + 14],
+      [x + 14, y + h - 14],
+      [x + w - 14, y + h - 14]
+    ]) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawMenuActionButton(ctx, id, x, y, w, h, label, accent, sublabel, onClick) {
+    state.uiButtons.push({ id, x, y, w, h, onClick });
+    const hovered = input.hoveredButtonId === id;
+
+    ctx.fillStyle = hovered ? '#283240' : '#161c24';
+    ctx.strokeStyle = hovered ? accent : '#3b4758';
+    ctx.lineWidth = hovered ? 2.5 : 1.8;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Left accent status bar
+    ctx.fillStyle = accent;
+    ctx.fillRect(x + 4, y + 6, 5, h - 12);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = hovered ? '#ffffff' : '#f1f5f9';
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillText(label, x + 22, sublabel ? y + h * 0.42 : y + h / 2 + 1);
+
+    if (sublabel) {
+      ctx.fillStyle = hovered ? accent : '#94a3b8';
+      ctx.font = '12px Consolas, monospace';
+      ctx.fillText(sublabel, x + 22, y + h * 0.72);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 16px Consolas, monospace';
+    ctx.fillText(hovered ? '>>' : '>', x + w - 18, y + h / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function renderMenuHomePanel(ctx) {
+    const panelW = 580;
+    const panelH = 474;
+    const px = (LOGICAL_WIDTH - panelW) / 2;
+    const py = 166;
+
+    drawMenuConsoleFrame(ctx, px, py, panelW, panelH);
+
+    const bx = px + 44;
+    const bw = panelW - 88;
+
+    drawMenuActionButton(
+      ctx,
+      'menu_start_btn',
+      bx,
+      py + 28,
+      bw,
+      62,
+      'START GAME',
+      '#ff7b1c',
+      'Deploy Coolant Rig into Sector 01 — Slag Basin',
+      startNewRun
+    );
+
+    drawMenuActionButton(
+      ctx,
+      'menu_levels_btn',
+      bx,
+      py + 104,
+      bw,
+      60,
+      'LEVEL SELECTION',
+      '#f2b705',
+      'Choose Sector 01, Sector 02, or Sector 03 directly',
+      () => {
+        state.menuView = 'levels';
+        playSfx('ui');
+      }
+    );
+
+    drawMenuActionButton(
+      ctx,
+      'menu_instructions_btn',
+      bx,
+      py + 178,
+      bw,
+      60,
+      'INSTRUCTIONS',
+      '#22d3ee',
+      'Controls, thermal management & hazard containment guide',
+      () => {
+        state.menuView = 'instructions';
+        playSfx('ui');
+      }
+    );
+
+    drawMenuActionButton(
+      ctx,
+      'menu_sound_btn',
+      bx,
+      py + 252,
+      bw,
+      54,
+      audio.muted ? 'SOUND: OFF' : 'SOUND: ON',
+      audio.muted ? '#64748b' : '#34d399',
+      audio.muted ? 'Audio synthesizer muted — click to enable SFX' : 'Web Audio industrial SFX active — click to mute',
+      () => {
+        audio.muted = !audio.muted;
+        if (!audio.muted) playSfx('ui');
+      }
+    );
+
+    // Dedicated Credits Section Plaque
+    const credY = py + 324;
+    ctx.fillStyle = '#0c1015';
+    ctx.strokeStyle = '#2d3748';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, credY, bw, 122, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f2b705';
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText('CREDITS // FOUNDRY ENGINEERING', LOGICAL_WIDTH / 2, credY + 24);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 13px Consolas, monospace';
+    ctx.fillText('CRUCIBLE AUTOCLAVE  —  Built with HTML5 Canvas & Vanilla JS', LOGICAL_WIDTH / 2, credY + 52);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '12px Consolas, monospace';
+    ctx.fillText('Game Design, Industrial UI & Physics: Crucible Foundry Ops', LOGICAL_WIDTH / 2, credY + 76);
+    ctx.fillText('Procedural Sound Effects: Built-in Web Audio API Synthesizer', LOGICAL_WIDTH / 2, credY + 98);
+  }
+
+  function renderMenuLevelSelect(ctx) {
+    const panelW = 680;
+    const panelH = 474;
+    const px = (LOGICAL_WIDTH - panelW) / 2;
+    const py = 166;
+
+    drawMenuConsoleFrame(ctx, px, py, panelW, panelH);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f2b705';
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillText('SECTOR SELECTION // DEPLOY TO CHAMBER', LOGICAL_WIDTH / 2, py + 40);
+
+    const cardX = px + 36;
+    const cardW = panelW - 72;
+    const accents = ['#ff7b1c', '#f59e0b', '#ff3b2f'];
+
+    LEVELS.forEach((lvl, idx) => {
+      const cy = py + 62 + idx * 108;
+      const accent = accents[idx % accents.length];
+      const label = `${lvl.code}: ${lvl.name}  (${lvl.duration}s)`;
+      const details = lvl.subtitle;
+      drawMenuActionButton(ctx, `select_lvl_${idx}`, cardX, cy, cardW, 90, label, accent, details, () => {
+        startRunAtLevel(idx);
+      });
+    });
+
+    drawModalButton(ctx, 'levels_back_btn', LOGICAL_WIDTH / 2 - 115, py + 402, 230, 46, 'BACK TO MENU', '#94a3b8', () => {
+      state.menuView = 'main';
+      playSfx('ui');
+    });
+  }
+
+  function renderMenuInstructions(ctx) {
+    const panelW = 700;
+    const panelH = 474;
+    const px = (LOGICAL_WIDTH - panelW) / 2;
+    const py = 166;
+
+    drawMenuConsoleFrame(ctx, px, py, panelW, panelH);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#22d3ee';
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillText('OPERATOR MANUAL // CONTAINMENT BRIEFING', LOGICAL_WIDTH / 2, py + 40);
+
+    // Controls box
+    ctx.fillStyle = '#0c1015';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(px + 34, py + 60, panelW - 68, 152, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f2b705';
+    ctx.font = 'bold 13px Consolas, monospace';
+    ctx.fillText('RIG CONTROLS', px + 54, py + 84);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '13px Consolas, monospace';
+    ctx.fillText('WASD / ARROW KEYS   : Move Coolant Rig around steel cover', px + 54, py + 110);
+    ctx.fillText('MOUSE + LEFT CLICK  : Aim & fire Cryo-Suppressor bolts (or press J)', px + 54, py + 134);
+    ctx.fillText('SPACE / RIGHT CLICK : Vent Dash — cools heat & knocks back hazards', px + 54, py + 158);
+    ctx.fillText('P / ESC  |  M       : Pause autoclave cycle  |  Mute / Unmute SFX', px + 54, py + 182);
+
+    // Tactical guide box
+    ctx.fillStyle = '#0c1015';
+    ctx.strokeStyle = '#334155';
+    ctx.beginPath();
+    ctx.roundRect(px + 34, py + 228, panelW - 68, 156, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff7b1c';
+    ctx.font = 'bold 13px Consolas, monospace';
+    ctx.fillText('SURVIVAL PROTOCOL', px + 54, py + 252);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '13px Consolas, monospace';
+    ctx.fillText('• Survive each sector cycle timer until chamber pressure vents.', px + 54, py + 278);
+    ctx.fillText('• Watch Thermal Load: firing continuously overheats; Vent Dash cools fast.', px + 54, py + 302);
+    ctx.fillText('• Collect Cyan Cryo Cells (+20 Hull + Overclock) & Gold Scrap Cores.', px + 54, py + 326);
+    ctx.fillText('• Dodge telegraphed floor vents, canisters & rotating sweeper beams.', px + 54, py + 350);
+
+    drawModalButton(ctx, 'inst_back_btn', LOGICAL_WIDTH / 2 - 115, py + 402, 230, 46, 'BACK TO MENU', '#22d3ee', () => {
+      state.menuView = 'main';
+      playSfx('ui');
+    });
+  }
+
   function renderOverlays(ctx, level) {
     if (state.gameState === GAME_STATES.PLAYING) return;
 
@@ -2353,8 +3047,9 @@
       ctx.font = '15px Consolas, monospace';
       ctx.fillText(`Remaining Cycle: ${formatTimer(state.levelTimeRemaining)}   |   Score: ${state.score}`, LOGICAL_WIDTH / 2, py + 148);
 
-      drawModalButton(ctx, 'resume_btn', LOGICAL_WIDTH / 2 - 210, py + 204, 195, 48, 'RESUME [P]', '#22d3ee', () => setGameState(GAME_STATES.PLAYING));
-      drawModalButton(ctx, 'restart_lvl_btn', LOGICAL_WIDTH / 2 + 15, py + 204, 195, 48, 'RESTART SECTOR [R]', '#ff7b1c', restartCurrentLevel);
+      drawModalButton(ctx, 'resume_btn', LOGICAL_WIDTH / 2 - 235, py + 194, 150, 46, 'RESUME [P]', '#22d3ee', () => setGameState(GAME_STATES.PLAYING));
+      drawModalButton(ctx, 'restart_lvl_btn', LOGICAL_WIDTH / 2 - 75, py + 194, 150, 46, 'RESTART [R]', '#ff7b1c', restartCurrentLevel);
+      drawModalButton(ctx, 'pause_menu_btn', LOGICAL_WIDTH / 2 + 85, py + 194, 150, 46, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     } else if (state.gameState === GAME_STATES.LEVEL_COMPLETE) {
       ctx.fillStyle = '#22d3ee';
       ctx.font = 'bold 14px Consolas, monospace';
@@ -2387,7 +3082,8 @@
       ctx.fillStyle = '#94a3b8';
       ctx.fillText(`High Score: ${state.highScore}`, LOGICAL_WIDTH / 2, py + 180);
 
-      drawModalButton(ctx, 'retry_btn', LOGICAL_WIDTH / 2 - 130, py + 224, 260, 50, 'REDEPLOY RIG [R]', '#ff7b1c', startNewRun);
+      drawModalButton(ctx, 'retry_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'REDEPLOY RIG [R]', '#ff7b1c', startNewRun);
+      drawModalButton(ctx, 'gameover_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     } else if (state.gameState === GAME_STATES.VICTORY) {
       ctx.fillStyle = '#22d3ee';
       ctx.font = 'bold 14px Consolas, monospace';
@@ -2405,7 +3101,8 @@
       ctx.font = '14px Consolas, monospace';
       ctx.fillText(`Hazards Neutralized: ${state.kills}   |   Remaining Hull: ${Math.ceil(state.player.hp)}%`, LOGICAL_WIDTH / 2, py + 180);
 
-      drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 130, py + 224, 260, 50, 'NEW FOUNDRY RUN', '#22d3ee', startNewRun);
+      drawModalButton(ctx, 'play_again_btn', LOGICAL_WIDTH / 2 - 210, py + 224, 195, 50, 'NEW FOUNDRY RUN', '#22d3ee', startNewRun);
+      drawModalButton(ctx, 'victory_menu_btn', LOGICAL_WIDTH / 2 + 15, py + 224, 195, 50, 'MAIN MENU', '#94a3b8', returnToMainMenu);
     }
   }
 
