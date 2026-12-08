@@ -1,0 +1,105 @@
+:root {
+  --bg-void: #0a0c0e;
+  --steel-dark: #14181d;
+  --steel-mid: #232a32;
+  --steel-edge: #3a4450;
+  --amber-glow: #ff7b1c;
+  --hazard-yellow: #f2b705;
+  --cryo-cyan: #22d3ee;
+  --text-light: #e5ecf2;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-void);
+  color: var(--text-light);
+  font-family: "Bahnschrift", "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.foundry-viewport {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(6px, 1.4vw, 18px);
+  background:
+    radial-gradient(circle at 50% 45%, rgba(255, 106, 0, 0.09) 0%, transparent 62%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 2px,
+      transparent 2px,
+      transparent 10px
+    ),
+    linear-gradient(180deg, #0d1014 0%, #07090b 100%);
+}
+
+.autoclave-chassis {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-width: calc((100vh - clamp(12px, 2.8vw, 36px)) * (16 / 9));
+  max-height: calc((100vw - clamp(12px, 2.8vw, 36px)) * (9 / 16));
+  aspect-ratio: 16 / 9;
+  padding: 6px;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #2b333d 0%, #15191f 55%, #0e1116 100%);
+  border: 2px solid var(--steel-edge);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.82),
+    0 0 0 1px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 18px rgba(255, 123, 28, 0.12);
+}
+
+.autoclave-chassis::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 183, 5, 0.18);
+  pointer-events: none;
+}
+
+.chassis-rivet {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #687686, #1d232b 72%);
+  border: 1px solid #090b0e;
+  box-shadow: 0 1px 1px rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.chassis-rivet.tl { top: 6px; left: 6px; }
+.chassis-rivet.tr { top: 6px; right: 6px; }
+.chassis-rivet.bl { bottom: 6px; left: 6px; }
+.chassis-rivet.br { bottom: 6px; right: 6px; }
+
+#gameCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  background-color: #101418;
+  border: 1px solid #080a0c;
+  cursor: default;
+  touch-action: none;
+}
